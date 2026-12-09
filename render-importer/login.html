@@ -55,7 +55,7 @@ async function poll(){
   $("copied").textContent=Number(data.copied||0).toLocaleString("uz-UZ");
   $("total").textContent=Number(data.total||0).toLocaleString("uz-UZ");
   $("failed").textContent=Number(data.failed||0).toLocaleString("uz-UZ");
-  $("extra").textContent="📺 Serial guruhlari: "+(data.series||0)+" · ⚠️ Kodi topilmagan: "+(data.missing_code||0)+" · Holat: "+data.status;
+  $("extra").textContent=(data.status==="scanning"?"Manba va maqsad kanallar tekshirilmoqda…":"📺 Serial guruhlari: "+(data.series||0)+" · ⚠️ Kodi topilmagan: "+(data.missing_code||0))+" · Holat: "+data.status+(data.error?"\n⚠️ "+data.error:"");
   if(data.status==="completed"){
    active=false;clearInterval(pollTimer);$("extra").textContent+="\n✅ Import yakunlandi. Telegram sessiyasi bekor qilindi va maxfiy login ma'lumotlari o‘chirildi.";hide("login");$("cancel").disabled=true;status("Import yakunlandi. Bu havola endi ishlatilmaydi.",true);return;
   }
@@ -75,13 +75,13 @@ $("verifyCode").onclick=async()=>{
  const b=$("verifyCode");b.disabled=true;
  try{const data=await request("/ui/verify-code",{code:$("code").value.trim()});$("code").value="";
   if(data.status==="password_needed"){show("passwordStep");status("Telegram 2FA parolini so‘radi.");}
-  else if(data.status==="importing"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
+  else if(data.status==="importing"||data.status==="scanning"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
  }catch(e){status(e.message);b.disabled=false;}
 };
 $("verifyPassword").onclick=async()=>{
  const b=$("verifyPassword");b.disabled=true;
  try{const data=await request("/ui/verify-password",{password:$("password").value});$("password").value="";
-  if(data.status==="importing"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
+  if(data.status==="importing"||data.status==="scanning"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
  }catch(e){$("password").value="";status(e.message);b.disabled=false;}
 };
 $("cancel").onclick=async()=>{
