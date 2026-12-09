@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
+from pathlib import Path
 from pydantic import BaseModel, Field
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telethon import TelegramClient, utils
@@ -269,6 +271,7 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
         state = {
             "api_id": API_ID_DEFAULT,
             "api_hash": api_hash,
+            "ui_token": str(payload.get("ui_token") or ""),
             "status": "credentials_ready",
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -370,11 +373,18 @@ async def logout_and_clear(state: dict[str, Any]) -> None:
             await client.disconnect()
     except Exception:
         pass
+    ui_token = state.get("ui_token")
     for key in ("session", "api_hash", "phone", "phone_code_hash", "api_id", "pause_until"):
         state.pop(key, None)
+    state.pop("ui_token", None)
     state["status"] = "completed"
     state["completed_at"] = datetime.now(timezone.utc).isoformat()
     await write_state(state)
+    if ui_token:
+        try:
+            await bridge_request({"action": "revoke_token", "token": ui_token})
+        except Exception:
+            log.warning("Could not revoke importer link token after logout")
 
 @app.post("/bridge/tick")
 async def tick(x_import_bridge_key: str | None = Header(default=None)):
@@ -512,6 +522,82 @@ async def cancel(x_import_bridge_key: str | None = Header(default=None)):
         else:
             await delete_state()
         return {"ok": True, "status": "cancelled"}
+
+
+
+def _ui_token(authorization: str | None) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Himoyalangan havola yo‘q yoki eskirgan.")
+    token = authorization[7:].strip()
+    if not re.fullmatch(r"[A-Fa-f0-9-]{32,64}", token):
+        raise HTTPException(status_code=401, detail="Himoyalangan havola noto‘g‘ri.")
+    return token
+
+async def _require_ui(authorization: str | None) -> str:
+    token = _ui_token(authorization)
+    result = await bridge_request({"action": "validate_token", "token": token})
+    if int(result.get("user_id") or 0) != ADMIN_ID:
+        raise HTTPException(status_code=403, detail="Faqat superadmin uchun.")
+    return token
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page():
+    page = Path("/app/login.html").read_text(encoding="utf-8")
+    return HTMLResponse(page, headers={
+        "Cache-Control": "no-store, max-age=0",
+        "Pragma": "no-cache",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    })
+
+@app.post("/ui/check")
+async def ui_check(authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    return {"ok": True}
+
+@app.post("/ui/credentials")
+async def ui_credentials(payload: dict[str, Any], authorization: str | None = Header(default=None)):
+    token = await _require_ui(authorization)
+    data = dict(payload)
+    data["ui_token"] = token
+    return await set_credentials(data, BRIDGE_SECRET)
+
+@app.post("/ui/request-code")
+async def ui_request_code(payload: dict[str, Any], authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    return await request_code(payload, BRIDGE_SECRET)
+
+@app.post("/ui/verify-code")
+async def ui_verify_code(payload: dict[str, Any], authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    return await verify_code(payload, BRIDGE_SECRET)
+
+@app.post("/ui/verify-password")
+async def ui_verify_password(payload: dict[str, Any], authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    return await verify_password(payload, BRIDGE_SECRET)
+
+@app.post("/ui/status")
+async def ui_status(authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    state = await read_state()
+    job = state.get("job") or {}
+    summary = state.get("summary") or {}
+    return {
+        "ok": True,
+        "status": state.get("status", "idle"),
+        "copied": job.get("copied", summary.get("copied", 0)),
+        "failed": job.get("failed", summary.get("failed", 0)),
+        "total": job.get("ready", summary.get("total", 0)),
+        "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
+        "series": job.get("series", summary.get("series", 0)),
+    }
+
+@app.post("/ui/cancel")
+async def ui_cancel(authorization: str | None = Header(default=None)):
+    await _require_ui(authorization)
+    return await cancel(BRIDGE_SECRET)
 
 @app.exception_handler(Exception)
 async def generic_error_handler(request, exc):
