@@ -409,10 +409,20 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                 state["session"] = client.session.save()
                 await write_state(state, token)
                 return {"ok": True, "active": True, "status": "importing", "copied": scan["copied"], "failed": scan["failed"], "total": scan["ready"], "remaining": scan["ready"] - scan["copied"], "copied_this_tick": 0, "series": scan["series"], "missing_code": scan["missing_code"]}
+            except FloodWaitError as exc:
+                state["pause_until"] = time.time() + int(exc.seconds) + 5
+                state["scan_error"] = "Telegram vaqtinchalik cheklov qo‘ydi."
+                await write_state(state, token)
+                return {"ok": True, "active": True, "status": "scanning", "paused": True, "retry_after": int(exc.seconds)}
+            except HTTPException as exc:
+                state["status"] = "failed"
+                state["scan_error"] = exc.detail
+                await write_state(state, token)
+                return {"ok": False, "active": False, "status": "failed", "error": str(exc.detail)}
             except Exception as exc:
                 state["scan_error"] = type(exc).__name__
                 await write_state(state, token)
-                return {"ok": False, "active": True, "status": "scanning", "error": "Manba va maqsad kanal tarixini tekshirishda xato.", "error_type": type(exc).__name__}
+                return {"ok": False, "active": True, "status": "scanning", "error": "Manba va maqsad kanal tarixini tekshirishda vaqtinchalik xato.", "error_type": type(exc).__name__}
             finally:
                 await client.disconnect()
         try:
@@ -612,11 +622,11 @@ async def ui_status(authorization: str | None = Header(default=None)):
         "series": job.get("series", summary.get("series", 0)),
         "error": state.get("scan_error"),
     }
-    if state.get("status") == "completed":
+    if state.get("status") in ("completed", "failed"):
         try:
             await bridge_request({"action": "revoke_token"}, token)
         except Exception:
-            log.warning("Could not consume completed login link")
+            log.warning("Could not consume finished login link")
     return result
 
 @app.post("/ui/cancel")
