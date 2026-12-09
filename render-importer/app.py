@@ -588,7 +588,7 @@ async def ui_status(authorization: str | None = Header(default=None)):
     state = await read_state(token)
     job = state.get("job") or {}
     summary = state.get("summary") or {}
-    return {
+    result = {
         "ok": True,
         "status": state.get("status", "idle"),
         "copied": job.get("copied", summary.get("copied", 0)),
@@ -597,6 +597,12 @@ async def ui_status(authorization: str | None = Header(default=None)):
         "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
         "series": job.get("series", summary.get("series", 0)),
     }
+    if state.get("status") == "completed":
+        try:
+            await bridge_request({"action": "revoke_token"}, token)
+        except Exception:
+            log.warning("Could not consume completed login link")
+    return result
 
 @app.post("/ui/cancel")
 async def ui_cancel(authorization: str | None = Header(default=None)):
