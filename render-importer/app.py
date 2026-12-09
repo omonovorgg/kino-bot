@@ -755,7 +755,13 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
     items = job.get("items") or []
 
     repair = state.get("series_repair") or {}
-    groups = state.get("series_repair_groups") or []
+    # Rebuild the compact migration plan from the original source captions on
+    # every batch. Do not persist a second full copy of every series group:
+    # that made the encrypted runtime exceed the D1 value size limit.
+    groups = build_series_groups(items)
+    if not groups:
+        raise HTTPException(status_code=409, detail="Tuzatish uchun serial guruhlari topilmadi.")
+
     if repair.get("complete"):
         return {
             "ok": True,
@@ -765,9 +771,6 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
         }
 
     if not repair:
-        groups = build_series_groups(items)
-        if not groups:
-            raise HTTPException(status_code=409, detail="Tuzatish uchun serial guruhlari topilmadi.")
         repair = {
             "groups_total": len(groups),
             "groups_done": 0,
@@ -780,16 +783,6 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
             "batch_size": 6,
         }
         state["series_repair"] = repair
-        state["series_repair_groups"] = groups
-        job["items"] = items
-        state["job"] = job
-        state["session"] = client.session.save()
-        await write_state(state, token)
-
-    if not groups:
-        groups = state.get("series_repair_groups") or []
-    if not groups:
-        raise HTTPException(status_code=409, detail="Serial migratsiyasi rejasi topilmadi.")
 
     cursor = int(repair.get("groups_done") or 0)
     batch_size = max(1, min(int(repair.get("batch_size") or 6), 8))
@@ -798,11 +791,10 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
         repair["complete"] = True
         repair["completed_at"] = datetime.now(timezone.utc).isoformat()
         state["series_repair"] = repair
+        state["job"] = job
         await write_state(state, token)
         return {"ok": True, **repair, "remaining": job.get("remaining", 0)}
 
-    # Each bounded batch is independently committed in D1. Replaying the same
-    # batch is safe because the bridge migration is idempotent by series/episode.
     result = await bridge_request({"action": "migrate_series", "groups": batch}, token)
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail="Serial bazasi migratsiyasi bajarilmadi.")
@@ -822,7 +814,7 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
         if not item:
             continue
         item["is_series"] = True
-        item["source_code"] = str(item.get("source_code") or record.get("source_code") or item.get("code") or "")
+        item["source_code"] = str(item.get("source_code") or item.get("original_code") or record.get("source_code") or item.get("code") or "")
         item["code"] = str(record.get("code") or item.get("code") or "")
         item["series_code"] = str(record.get("series_code") or item.get("series_code") or item["source_code"])
         item["part"] = int(record.get("part") or item.get("part") or 1)
@@ -844,6 +836,7 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
                 await asyncio.sleep(0.25)
 
     repair["groups_done"] = min(len(groups), cursor + len(batch))
+    repair["groups_total"] = len(groups)
     repair["migrated"] = int(repair.get("migrated") or 0) + int(result.get("migrated") or 0)
     repair["placeholders"] = int(repair.get("placeholders") or 0) + int(result.get("placeholders") or 0)
     repair["captions_edited"] = int(repair.get("captions_edited") or 0) + edited
@@ -853,13 +846,15 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
     if repair["complete"]:
         repair["completed_at"] = datetime.now(timezone.utc).isoformat()
 
+    # Retain only the canonical source items and aggregate counters. The group
+    # plan is deterministic and reconstructed from source_caption next time.
     job["items"] = items
-    job["series_groups"] = groups
     job["series"] = len(groups)
     job["remaining"] = sum(1 for item in items if not item.get("done"))
     job["updated_at"] = datetime.now(timezone.utc).isoformat()
     state["job"] = job
     state["series_repair"] = repair
+    state.pop("series_repair_groups", None)
     state["session"] = client.session.save()
     await write_state(state, token)
 
@@ -872,6 +867,7 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
         "batch_caption_edit_errors": edit_errors,
         "remaining": job["remaining"],
     }
+
 
 
 @app.post("/bridge/repair-series")
@@ -937,9 +933,7 @@ async def reset_series_repair_endpoint(x_import_bridge_key: str | None = Header(
                 "batch_size": 6,
                 "reset_reason": "rebuild_from_original_source_captions",
             }
-            state["series_repair_groups"] = groups
             job["items"] = items
-            job["series_groups"] = groups
             job["series"] = len(groups)
             job["remaining"] = sum(1 for item in items if not item["done"])
             job["updated_at"] = datetime.now(timezone.utc).isoformat()
