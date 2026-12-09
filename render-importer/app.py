@@ -848,6 +848,7 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
         "series": job.get("series", summary.get("series", 0)),
         "sync_run": state.get("sync_run", 0),
         "has_session": bool(state.get("session") and state.get("api_hash")),
+        "series_repair": state.get("series_repair"),
     }
 
 @app.post("/bridge/cancel")
@@ -936,6 +937,7 @@ async def ui_status(authorization: str | None = Header(default=None)):
         "error": state.get("scan_error"),
         "sync_run": state.get("sync_run", 0),
         "has_session": bool(state.get("session") and state.get("api_hash")),
+        "series_repair": state.get("series_repair"),
     }
     return result
 
