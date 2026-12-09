@@ -241,7 +241,7 @@ def build_caption(item: dict[str, Any]) -> str:
             continue
         if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.search(row) or PART_RE.match(row):
             continue
-        if re.match(r"(?i)^import\\s*post\\s*id\\s*:", row):
+        if re.match(r"(?i)^import\s*post\s*id\s*:", row):
             continue
         if not title_line_skipped and row[:180] == str(item["title"])[:180]:
             title_line_skipped = True
@@ -258,7 +258,7 @@ def build_caption(item: dict[str, Any]) -> str:
         lines.extend(description)
     lines.append("")
     lines.append(f"Import post ID: {item['id']}")
-    return "\\n".join(lines)[:1024]
+    return "\n".join(lines)[:1024]
 
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
