@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 import json
 import time
 import base64
@@ -159,6 +160,137 @@ CODE_PLAIN_RE = re.compile(r"(?m)^\s*(\d{1,5})\s*$")
 TITLE_RE = re.compile(r"(?im)^\s*[\W_]*kino\s*nomi\s*:\s*(.+?)\s*$")
 PART_RE = re.compile(r"(?im)^\s*[\W_]*(?:serial\s*)?(?:qismi|qism)\s*:\s*(\d+)\s*/\s*(\d+)\s*$")
 
+def normalize_title(value: str) -> str:
+    text = unicodedata.normalize("NFKC", str(value or "")).lower().strip()
+    text = re.sub(r"^[\W_]*kino\s*nomi\s*[:：]?\s*", "", text, flags=re.I)
+    text = re.sub(r"[🎬📺🎞️🍿]", " ", text)
+    for apostrophe in ("’", "‘", "ʻ", "ʼ", "'"):
+        text = text.replace(apostrophe, "")
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        key = normalize_title(item.get("title"))
+        if key:
+            buckets.setdefault(key, []).append(item)
+
+    candidates: list[list[dict[str, Any]]] = []
+    for bucket in buckets.values():
+        ordered = sorted(bucket, key=lambda x: int(x["id"]))
+        run: list[dict[str, Any]] = []
+        for item in ordered:
+            if run and int(item["id"]) - int(run[-1]["id"]) > 20:
+                if len(run) >= 3:
+                    candidates.append(run)
+                run = []
+            run.append(item)
+        if len(run) >= 3:
+            candidates.append(run)
+
+        explicit = [x for x in ordered if x.get("part")]
+        run = []
+        for item in explicit:
+            if run and int(item["id"]) - int(run[-1]["id"]) > 20:
+                if len(run) >= 2:
+                    candidates.append(run)
+                run = []
+            run.append(item)
+        if len(run) >= 2:
+            candidates.append(run)
+
+    candidates.sort(key=lambda group: int(group[0]["id"]))
+    groups: list[dict[str, Any]] = []
+    claimed: set[int] = set()
+
+    for candidate in candidates:
+        ordered = [
+            x for x in sorted(candidate, key=lambda x: int(x["id"]))
+            if int(x["id"]) not in claimed
+        ]
+        if len(ordered) < 2:
+            continue
+        claimed.update(int(x["id"]) for x in ordered)
+
+        declared_parts = [
+            int(x["part"]) for x in ordered
+            if x.get("part") and int(x["part"]) > 0
+        ]
+        unique_explicit = (
+            len(declared_parts) == len(ordered)
+            and len(set(declared_parts)) == len(ordered)
+        )
+        assigned: dict[int, int] = {}
+        if unique_explicit:
+            assigned = {int(x["id"]): int(x["part"]) for x in ordered}
+        else:
+            used = set(declared_parts)
+            next_part = 1
+            for item in ordered:
+                source_id = int(item["id"])
+                if item.get("part") and int(item["part"]) > 0:
+                    assigned[source_id] = int(item["part"])
+                    continue
+                while next_part in used:
+                    next_part += 1
+                assigned[source_id] = next_part
+                used.add(next_part)
+                next_part += 1
+
+        declared_totals = [
+            int(x["declared_total"]) for x in ordered if x.get("declared_total")
+        ]
+        total = max([len(ordered), max(assigned.values(), default=0), *declared_totals])
+        first = ordered[0]
+        series_code = str(first.get("source_code") or first["code"])
+        title = str(first["title"]).strip()[:180]
+        group_items = []
+
+        for item in ordered:
+            source_id = int(item["id"])
+            source_code = str(item.get("source_code") or item["code"])
+            part_number = assigned[source_id]
+            display_code = series_code if part_number == 1 else f"{series_code}/{part_number - 1}"
+
+            item["source_code"] = source_code
+            item["code"] = display_code
+            item["is_series"] = True
+            item["series_code"] = series_code
+            item["part"] = part_number
+            item["total"] = total
+            item.setdefault("done", False)
+            item.setdefault("attempts", 0)
+
+            group_items.append({
+                "source_id": source_id,
+                "source_code": source_code,
+                "code": display_code,
+                "part": part_number,
+                "total": total,
+            })
+
+        groups.append({
+            "title": title,
+            "series_code": series_code,
+            "total": total,
+            "items": group_items,
+        })
+
+    for item in items:
+        if int(item["id"]) not in claimed:
+            item["source_code"] = str(item.get("source_code") or item["code"])
+            item["is_series"] = False
+            item["series_code"] = None
+            item["part"] = None
+            item["total"] = None
+            item.setdefault("done", False)
+            item.setdefault("attempts", 0)
+
+    return groups
+
+
 def parse_video(message) -> dict[str, Any] | None:
     text = (getattr(message, "message", None) or "").strip()
     code_match = CODE_RE.search(text) or CODE_FALLBACK_RE.search(text) or CODE_PLAIN_RE.search(text)
@@ -212,6 +344,8 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     if not items:
         raise HTTPException(status_code=400, detail="Manba kanalda kodli video topilmadi.")
 
+    for item in items:
+        item["source_code"] = str(item["code"])
     series_groups = build_series_groups(items)
     target_import_ids: set[int] = set()
     target_movie_codes: set[str] = set()
@@ -231,7 +365,7 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
 
     already = 0
     for item in items:
-        code = str(item["code"])
+        code = str(item.get("source_code") or item["code"])
         if item["is_series"]:
             exists = code in archived_episode_codes or code in target_episode_codes
         else:
