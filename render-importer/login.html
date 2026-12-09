@@ -56,6 +56,9 @@ async function poll(){
   $("total").textContent=Number(data.total||0).toLocaleString("uz-UZ");
   $("failed").textContent=Number(data.failed||0).toLocaleString("uz-UZ");
   $("extra").textContent=(data.status==="scanning"?"Manba va maqsad kanallar tekshirilmoqda…":"📺 Serial guruhlari: "+(data.series||0)+" · ⚠️ Kodi topilmagan: "+(data.missing_code||0))+" · Holat: "+data.status+(data.error?"\n⚠️ "+data.error:"");
+  if(data.status==="failed"){
+   active=false;clearInterval(pollTimer);hide("login");$("cancel").disabled=true;status("Import skanerlash bosqichida xato bilan to‘xtadi: "+(data.error||"Kanal ma'lumotlarini tekshiring."));return;
+  }
   if(data.status==="completed"){
    active=false;clearInterval(pollTimer);$("extra").textContent+="\n✅ Import yakunlandi. Telegram sessiyasi bekor qilindi va maxfiy login ma'lumotlari o‘chirildi.";hide("login");$("cancel").disabled=true;status("Import yakunlandi. Bu havola endi ishlatilmaydi.",true);return;
   }
