@@ -4,6 +4,7 @@ import unicodedata
 import json
 import time
 import base64
+import gzip
 import asyncio
 import logging
 from typing import Any
