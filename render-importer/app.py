@@ -241,23 +241,21 @@ def build_caption(item: dict[str, Any]) -> str:
 
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
-    # These lookups also prove that this account can see both source and target channels.
+    # Validate both channel memberships before queuing the background scan.
     await channel_entity(client, SOURCE_CHAT_ID)
     await channel_entity(client, TARGET_CHAT_ID)
-    scan = await scan_source(client)
     state.update({
-        "status": "importing",
+        "status": "scanning",
         "account": account,
-        "job": scan,
         "started_at": datetime.now(timezone.utc).isoformat(),
-        "last_notice_count": scan["copied"],
         "last_tick_at": None,
         "pause_until": 0,
+        "scan_error": None,
     })
     state["session"] = client.session.save()
     state["ui_token"] = token
     await write_state(state, token)
-    return scan
+    return {"status": "scanning", "ready": 0, "missing_code": 0, "already_imported": 0, "series": 0}
 
 @app.get("/")
 async def home():
@@ -336,7 +334,7 @@ async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None =
                 await write_state(state, token)
                 return {"ok": True, "status": "password_needed"}
             scan = await start_import(client, state, token)
-            return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
+            return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except PhoneCodeInvalidError:
             raise HTTPException(status_code=400, detail="Telegram kodi noto‘g‘ri. Yangi kod so‘rang yoki qayta kiriting.")
         except PhoneCodeExpiredError:
@@ -366,7 +364,7 @@ async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | No
         try:
             await client.sign_in(password=password)
             scan = await start_import(client, state, token)
-            return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
+            return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except Exception as exc:
             log.warning("Telegram 2FA verification failed: %s", type(exc).__name__)
             raise HTTPException(status_code=401, detail="2FA paroli noto‘g‘ri yoki Telegram kirishni rad etdi.")
@@ -395,12 +393,28 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
     async with lock:
         state = await read_state(token)
-        if state.get("status") != "importing" or not state.get("job"):
+        if state.get("status") not in ("scanning", "importing"):
             return {"ok": True, "active": False, "status": state.get("status", "idle")}
         if float(state.get("pause_until") or 0) > time.time():
             return {"ok": True, "active": True, "paused": True, "status": "paused", "retry_at": int(state["pause_until"])}
         client = await make_client(state)
         copied_this_tick = 0
+        if state.get("status") == "scanning":
+            try:
+                await check_admin_account(client)
+                scan = await scan_source(client)
+                state["job"] = scan
+                state["status"] = "importing"
+                state["scan_error"] = None
+                state["session"] = client.session.save()
+                await write_state(state, token)
+                return {"ok": True, "active": True, "status": "importing", "copied": scan["copied"], "failed": scan["failed"], "total": scan["ready"], "remaining": scan["ready"] - scan["copied"], "copied_this_tick": 0, "series": scan["series"], "missing_code": scan["missing_code"]}
+            except Exception as exc:
+                state["scan_error"] = type(exc).__name__
+                await write_state(state, token)
+                return {"ok": False, "active": True, "status": "scanning", "error": "Manba va maqsad kanal tarixini tekshirishda xato.", "error_type": type(exc).__name__}
+            finally:
+                await client.disconnect()
         try:
             await check_admin_account(client)
             source = await channel_entity(client, SOURCE_CHAT_ID)
@@ -596,6 +610,7 @@ async def ui_status(authorization: str | None = Header(default=None)):
         "total": job.get("ready", summary.get("total", 0)),
         "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
         "series": job.get("series", summary.get("series", 0)),
+        "error": state.get("scan_error"),
     }
     if state.get("status") == "completed":
         try:
