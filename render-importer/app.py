@@ -195,10 +195,7 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     target = await channel_entity(client, TARGET_CHAT_ID)
     index = await bridge_request({"action": "archive_index"}, token)
     archived_movies = {str(code) for code in index.get("movie_codes", [])}
-    archived_series_codes = {str(code) for code in index.get("series_codes", [])}
-    archived_parts: dict[str, set[int]] = {}
-    for row in index.get("series_episodes", []):
-        archived_parts.setdefault(str(row["code"]), set()).add(int(row["episode_no"]))
+    archived_episode_codes = {str(row["code"]) for row in index.get("series_episodes", [])}
 
     items: list[dict[str, Any]] = []
     missing_code = 0
@@ -215,57 +212,33 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     if not items:
         raise HTTPException(status_code=400, detail="Manba kanalda kodli video topilmadi.")
 
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for item in items:
-        groups.setdefault(item["code"], []).append(item)
-
-    # The target archive is also checked directly, in case a copied post has not
-    # yet been reflected in D1 by the bot webhook.
-    imported_ids: set[int] = set()
-    target_movies: set[str] = set()
-    target_series_parts: dict[str, set[int]] = {}
-    imported_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
+    series_groups = build_series_groups(items)
+    target_import_ids: set[int] = set()
+    target_movie_codes: set[str] = set()
+    target_episode_codes: set[str] = set()
+    import_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
     async for message in client.iter_messages(target, limit=15000):
         caption = getattr(message, "message", "") or ""
-        match = imported_re.search(caption)
+        match = import_re.search(caption)
         if match:
-            imported_ids.add(int(match.group(1)))
+            target_import_ids.add(int(match.group(1)))
         code_match = CODE_RE.search(caption) or CODE_FALLBACK_RE.search(caption)
         if code_match:
-            code = str(code_match.group(1))
-            part_match = PART_RE.search(caption)
-            if part_match:
-                target_series_parts.setdefault(code, set()).add(int(part_match.group(1)))
-            elif code not in archived_series_codes:
-                target_movies.add(code)
+            if PART_RE.search(caption):
+                target_episode_codes.add(str(code_match.group(1)))
+            else:
+                target_movie_codes.add(str(code_match.group(1)))
 
-    series_count = 0
     already = 0
-    for code, group in groups.items():
-        is_series = len(group) > 1 or code in archived_series_codes or code in target_series_parts
-        if is_series:
-            series_count += 1
-        group_total = max(
-            [int(x["declared_total"]) for x in group if x.get("declared_total")]
-            or [len(group), max(archived_parts.get(code, {0})) if archived_parts.get(code) else 0]
-        )
-        for index_in_group, item in enumerate(group, start=1):
-            part = item.get("part") or (index_in_group if is_series else None)
-            item["is_series"] = is_series
-            item["part"] = part
-            item["total"] = item.get("declared_total") or (group_total if is_series else None)
-            item["done"] = False
-            item["attempts"] = 0
-
-            exists_by_code = (
-                part in archived_parts.get(code, set())
-                or part in target_series_parts.get(code, set())
-                if is_series
-                else code in archived_movies or code in target_movies
-            )
-            if item["id"] in imported_ids or exists_by_code:
-                item["done"] = True
-                already += 1
+    for item in items:
+        code = str(item["code"])
+        if item["is_series"]:
+            exists = code in archived_episode_codes or code in target_episode_codes
+        else:
+            exists = code in archived_movies or code in target_movie_codes
+        if int(item["id"]) in target_import_ids or exists:
+            item["done"] = True
+            already += 1
 
     return {
         "items": items,
@@ -276,15 +249,15 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
         "already_imported": already,
         "copied": 0,
         "failed": 0,
-        "groups": len(groups),
-        "series": series_count,
+        "groups": len(items) - sum(1 for x in items if x["is_series"]),
+        "series": len(series_groups),
+        "series_groups": series_groups,
         "remaining": sum(1 for item in items if not item["done"]),
     }
 
 def build_caption(item: dict[str, Any]) -> str:
     source = str(item.get("source_caption") or "")
     description: list[str] = []
-    title_line_skipped = False
     for line in source.splitlines():
         row = line.strip()
         if not row:
@@ -293,10 +266,7 @@ def build_caption(item: dict[str, Any]) -> str:
             continue
         if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.fullmatch(row) or CODE_PLAIN_RE.fullmatch(row) or PART_RE.match(row):
             continue
-        if re.match(r"(?i)^import\s*post\s*id\s*:", row):
-            continue
-        if not title_line_skipped and row[:180] == str(item["title"])[:180]:
-            title_line_skipped = True
+        if re.match(r"(?i)^serial\s*kodi\s*:", row) or re.match(r"(?i)^import\s*post\s*id\s*:", row):
             continue
         description.append(row)
 
@@ -305,6 +275,7 @@ def build_caption(item: dict[str, Any]) -> str:
         f"Kino kodi: #{item['code']}",
     ]
     if item.get("is_series"):
+        header.append(f"Serial kodi: #{item['series_code']}")
         header.append(f"Serial qismi: {item.get('part') or 1}/{item.get('total') or 1}")
     header_text = "\n".join(header)
     footer = f"Import post ID: {item['id']}"
@@ -315,6 +286,7 @@ def build_caption(item: dict[str, Any]) -> str:
     if description_text:
         return f"{header_text}\n\n{description_text}\n\n{footer}"
     return f"{header_text}\n{footer}"
+
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
     # Validate source membership and destination posting rights before queuing the scan.
