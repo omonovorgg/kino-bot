@@ -51,14 +51,17 @@ def unseal(value: str) -> dict[str, Any]:
     data = cipher().decrypt(raw[:12], raw[12:], b"kinocinema-import-v1")
     return json.loads(data.decode())
 
-async def bridge_request(payload: dict[str, Any]) -> dict[str, Any]:
-    if not BRIDGE_SECRET:
-        raise RuntimeError("Bridge secret is not configured")
+async def bridge_request(payload: dict[str, Any], token: str | None = None) -> dict[str, Any]:
+    access_token = token or str(payload.get("token") or "")
+    if not re.fullmatch(r"[A-Fa-f0-9-]{32,64}", access_token):
+        raise RuntimeError("Import access token is missing or invalid")
+    data = dict(payload)
+    data["token"] = access_token
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
             BRIDGE_URL,
-            json=payload,
-            headers={"X-Import-Bridge-Key": BRIDGE_SECRET},
+            json=data,
+            headers={"X-Import-Bridge-Key": access_token},
         )
     if response.status_code >= 400:
         raise RuntimeError("Secure state storage is unavailable")
@@ -67,20 +70,21 @@ async def bridge_request(payload: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("Secure state storage rejected the request")
     return result
 
-async def read_state() -> dict[str, Any]:
-    result = await bridge_request({"action": "get", "key": "runtime"})
+async def read_state(token: str) -> dict[str, Any]:
+    result = await bridge_request({"action": "get", "key": "runtime"}, token)
     value = result.get("value")
     return unseal(value) if value else {}
 
-async def write_state(state: dict[str, Any]) -> None:
-    await bridge_request({"action": "set", "key": "runtime", "value": seal(state)})
+async def write_state(state: dict[str, Any], token: str) -> None:
+    await bridge_request({"action": "set", "key": "runtime", "value": seal(state)}, token)
 
-async def delete_state() -> None:
-    await bridge_request({"action": "delete", "key": "runtime"})
+async def delete_state(token: str) -> None:
+    await bridge_request({"action": "delete", "key": "runtime"}, token)
 
-def require_bridge(secret: str | None) -> None:
-    if not BRIDGE_SECRET or not secret or not __import__("hmac").compare_digest(secret, BRIDGE_SECRET):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+def require_bridge(token: str | None) -> str:
+    if not token or not re.fullmatch(r"[A-Fa-f0-9-]{32,64}", token):
+        raise HTTPException(status_code=401, detail="Himoyalangan import havolasi noto‘g‘ri yoki eskirgan.")
+    return token
 
 def clean_phone(value: str) -> str:
     phone = re.sub(r"[^\d+]", "", value.strip())
@@ -235,7 +239,7 @@ def build_caption(item: dict[str, Any]) -> str:
     lines.append(f"Import post ID: {item['id']}")
     return "\n".join(lines)[:1024]
 
-async def start_import(client: TelegramClient, state: dict[str, Any]) -> dict[str, Any]:
+async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
     # These lookups also prove that this account can see both source and target channels.
     await channel_entity(client, SOURCE_CHAT_ID)
@@ -251,7 +255,8 @@ async def start_import(client: TelegramClient, state: dict[str, Any]) -> dict[st
         "pause_until": 0,
     })
     state["session"] = client.session.save()
-    await write_state(state)
+    state["ui_token"] = token
+    await write_state(state, token)
     return scan
 
 @app.get("/health")
@@ -260,12 +265,12 @@ async def health():
 
 @app.post("/bridge/set-credentials")
 async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     api_hash = str(payload.get("api_hash", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
         raise HTTPException(status_code=400, detail="API_HASH 32 ta hexadecimal belgidan iborat bo‘lishi kerak.")
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if state.get("status") == "importing":
             raise HTTPException(status_code=409, detail="Import davom etmoqda.")
         state = {
@@ -275,15 +280,15 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
             "status": "credentials_ready",
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
-        await write_state(state)
+        await write_state(state, token)
     return {"ok": True}
 
 @app.post("/bridge/request-code")
 async def request_code(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     phone = clean_phone(str(payload.get("phone", "")))
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if not state.get("api_hash"):
             raise HTTPException(status_code=409, detail="Avval API ma'lumotlarini kiriting.")
         client = TelegramClient(StringSession(), int(state.get("api_id") or API_ID_DEFAULT), state["api_hash"], connection_retries=5, request_retries=5, timeout=25)
@@ -297,7 +302,7 @@ async def request_code(payload: dict[str, Any], x_import_bridge_key: str | None 
                 "status": "code_sent",
                 "code_sent_at": datetime.now(timezone.utc).isoformat(),
             })
-            await write_state(state)
+            await write_state(state, token)
         except PhoneNumberInvalidError:
             raise HTTPException(status_code=400, detail="Telegram telefon raqamini qabul qilmadi. Raqamni xalqaro formatda yuboring.")
         except Exception as exc:
@@ -309,12 +314,12 @@ async def request_code(payload: dict[str, Any], x_import_bridge_key: str | None 
 
 @app.post("/bridge/verify-code")
 async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     code = re.sub(r"\D", "", str(payload.get("code", "")))
     if not re.fullmatch(r"\d{3,8}", code):
         raise HTTPException(status_code=400, detail="Telegram kodi formati noto‘g‘ri.")
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if state.get("status") != "code_sent":
             raise HTTPException(status_code=409, detail="Kod so‘rash bosqichi topilmadi. Telefon raqamini qayta yuboring.")
         client = await make_client(state)
@@ -324,16 +329,16 @@ async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None =
             except SessionPasswordNeededError:
                 state["session"] = client.session.save()
                 state["status"] = "password_needed"
-                await write_state(state)
+                await write_state(state, token)
                 return {"ok": True, "status": "password_needed"}
-            scan = await start_import(client, state)
+            scan = await start_import(client, state, token)
             return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except PhoneCodeInvalidError:
             raise HTTPException(status_code=400, detail="Telegram kodi noto‘g‘ri. Yangi kod so‘rang yoki qayta kiriting.")
         except PhoneCodeExpiredError:
             state["status"] = "credentials_ready"
             state.pop("phone_code_hash", None)
-            await write_state(state)
+            await write_state(state, token)
             raise HTTPException(status_code=400, detail="Telegram kodi eskirgan. Telefon raqamini qayta yuboring.")
         except HTTPException:
             raise
@@ -345,18 +350,18 @@ async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None =
 
 @app.post("/bridge/verify-password")
 async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     password = str(payload.get("password", ""))
     if not password or len(password) > 256:
         raise HTTPException(status_code=400, detail="2FA parolini kiriting.")
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if state.get("status") != "password_needed":
             raise HTTPException(status_code=409, detail="2FA bosqichi faol emas.")
         client = await make_client(state)
         try:
             await client.sign_in(password=password)
-            scan = await start_import(client, state)
+            scan = await start_import(client, state, token)
             return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except Exception as exc:
             log.warning("Telegram 2FA verification failed: %s", type(exc).__name__)
@@ -373,24 +378,19 @@ async def logout_and_clear(state: dict[str, Any]) -> None:
             await client.disconnect()
     except Exception:
         pass
-    ui_token = state.get("ui_token")
+    ui_token = str(state.get("ui_token") or token)
     for key in ("session", "api_hash", "phone", "phone_code_hash", "api_id", "pause_until"):
         state.pop(key, None)
     state.pop("ui_token", None)
     state["status"] = "completed"
     state["completed_at"] = datetime.now(timezone.utc).isoformat()
-    await write_state(state)
-    if ui_token:
-        try:
-            await bridge_request({"action": "revoke_token", "token": ui_token})
-        except Exception:
-            log.warning("Could not revoke importer link token after logout")
+    await write_state(state, ui_token)
 
 @app.post("/bridge/tick")
 async def tick(x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if state.get("status") != "importing" or not state.get("job"):
             return {"ok": True, "active": False, "status": state.get("status", "idle")}
         if float(state.get("pause_until") or 0) > time.time():
@@ -423,7 +423,7 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                     item["failed"] = "source_media_missing"
                     job["failed"] += 1
                     job["copied"] += 0
-                    await write_state(state)
+                    await write_state(state, token)
                     continue
                 try:
                     await client.send_file(target, message.media, caption=build_caption(item), force_document=False, supports_streaming=True)
@@ -432,12 +432,12 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                     job["copied"] += 1
                     copied_this_tick += 1
                     state["session"] = client.session.save()
-                    await write_state(state)
+                    await write_state(state, token)
                     await asyncio.sleep(SEND_DELAY)
                 except FloodWaitError as exc:
                     state["pause_until"] = time.time() + int(exc.seconds) + 5
                     state["session"] = client.session.save()
-                    await write_state(state)
+                    await write_state(state, token)
                     return {"ok": True, "active": True, "paused": True, "retry_after": int(exc.seconds), "copied": job["copied"], "total": job["ready"]}
                 except Exception as exc:
                     item["attempts"] = int(item.get("attempts", 0)) + 1
@@ -447,13 +447,13 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                         item["failed"] = type(exc).__name__
                         job["failed"] += 1
                     state["session"] = client.session.save()
-                    await write_state(state)
+                    await write_state(state, token)
                     if not item["done"]:
                         break
             job["items"] = items
             job["updated_at"] = datetime.now(timezone.utc).isoformat()
             state["last_tick_at"] = job["updated_at"]
-            await write_state(state)
+            await write_state(state, token)
             remaining = sum(1 for item in items if not item.get("done"))
             if remaining == 0:
                 summary = {
@@ -466,7 +466,7 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                 }
                 await logout_and_clear(state)
                 state["summary"] = summary
-                await write_state(state)
+                await write_state(state, token)
                 return {"ok": True, "active": False, "status": "completed", **summary}
             return {
                 "ok": True,
@@ -483,7 +483,7 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
         except FloodWaitError as exc:
             state["pause_until"] = time.time() + int(exc.seconds) + 5
             state["session"] = client.session.save()
-            await write_state(state)
+            await write_state(state, token)
             return {"ok": True, "active": True, "paused": True, "retry_after": int(exc.seconds)}
         except HTTPException:
             raise
@@ -491,15 +491,15 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
             log.warning("Import tick failed: %s", type(exc).__name__)
             state["last_error"] = type(exc).__name__
             state["session"] = client.session.save()
-            await write_state(state)
+            await write_state(state, token)
             return {"ok": False, "active": True, "error": "Telegram kanaliga ulanish yoki ko‘chirishda vaqtinchalik xato.", "error_type": type(exc).__name__}
         finally:
             await client.disconnect()
 
 @app.post("/bridge/status")
 async def status(x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
-    state = await read_state()
+    token = require_bridge(x_import_bridge_key)
+    state = await read_state(token)
     job = state.get("job") or {}
     summary = state.get("summary") or {}
     return {
@@ -514,9 +514,9 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
 
 @app.post("/bridge/cancel")
 async def cancel(x_import_bridge_key: str | None = Header(default=None)):
-    require_bridge(x_import_bridge_key)
+    token = require_bridge(x_import_bridge_key)
     async with lock:
-        state = await read_state()
+        state = await read_state(token)
         if state.get("session"):
             await logout_and_clear(state)
         else:
@@ -535,7 +535,7 @@ def _ui_token(authorization: str | None) -> str:
 
 async def _require_ui(authorization: str | None) -> str:
     token = _ui_token(authorization)
-    result = await bridge_request({"action": "validate_token", "token": token})
+    result = await bridge_request({"action": "validate_token"}, token)
     if int(result.get("user_id") or 0) != ADMIN_ID:
         raise HTTPException(status_code=403, detail="Faqat superadmin uchun.")
     return token
@@ -561,27 +561,27 @@ async def ui_credentials(payload: dict[str, Any], authorization: str | None = He
     token = await _require_ui(authorization)
     data = dict(payload)
     data["ui_token"] = token
-    return await set_credentials(data, BRIDGE_SECRET)
+    return await set_credentials(data, token)
 
 @app.post("/ui/request-code")
 async def ui_request_code(payload: dict[str, Any], authorization: str | None = Header(default=None)):
-    await _require_ui(authorization)
-    return await request_code(payload, BRIDGE_SECRET)
+    token = await _require_ui(authorization)
+    return await request_code(payload, token)
 
 @app.post("/ui/verify-code")
 async def ui_verify_code(payload: dict[str, Any], authorization: str | None = Header(default=None)):
-    await _require_ui(authorization)
-    return await verify_code(payload, BRIDGE_SECRET)
+    token = await _require_ui(authorization)
+    return await verify_code(payload, token)
 
 @app.post("/ui/verify-password")
 async def ui_verify_password(payload: dict[str, Any], authorization: str | None = Header(default=None)):
-    await _require_ui(authorization)
-    return await verify_password(payload, BRIDGE_SECRET)
+    token = await _require_ui(authorization)
+    return await verify_password(payload, token)
 
 @app.post("/ui/status")
 async def ui_status(authorization: str | None = Header(default=None)):
-    await _require_ui(authorization)
-    state = await read_state()
+    token = await _require_ui(authorization)
+    state = await read_state(token)
     job = state.get("job") or {}
     summary = state.get("summary") or {}
     return {
@@ -596,8 +596,8 @@ async def ui_status(authorization: str | None = Header(default=None)):
 
 @app.post("/ui/cancel")
 async def ui_cancel(authorization: str | None = Header(default=None)):
-    await _require_ui(authorization)
-    return await cancel(BRIDGE_SECRET)
+    token = await _require_ui(authorization)
+    return await cancel(token)
 
 @app.exception_handler(Exception)
 async def generic_error_handler(request, exc):
