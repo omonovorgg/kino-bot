@@ -479,6 +479,14 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
     async with lock:
         state = await read_state(token)
         if state.get("status") not in ("scanning", "importing"):
+            if state.get("status") == "ready":
+                return {
+                    "ok": True,
+                    "active": False,
+                    "status": "ready",
+                    "sync_run": state.get("sync_run", 0),
+                    **(state.get("summary") or {}),
+                }
             return {"ok": True, "active": False, "status": state.get("status", "idle")}
         if float(state.get("pause_until") or 0) > time.time():
             return {"ok": True, "active": True, "paused": True, "status": "paused", "retry_at": int(state["pause_until"])}
