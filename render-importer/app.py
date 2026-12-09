@@ -247,19 +247,22 @@ def build_caption(item: dict[str, Any]) -> str:
             title_line_skipped = True
             continue
         description.append(row)
-    lines = [
+
+    header = [
         f"Kino nomi: {item['title']}",
         f"Kino kodi: #{item['code']}",
     ]
     if item.get("is_series"):
-        lines.append(f"Serial qismi: {item.get('part') or 1}/{item.get('total') or 1}")
-    if description:
-        lines.append("")
-        lines.extend(description)
-    lines.append("")
-    lines.append(f"Import post ID: {item['id']}")
-    return "\n".join(lines)[:1024]
-
+        header.append(f"Serial qismi: {item.get('part') or 1}/{item.get('total') or 1}")
+    header_text = "\n".join(header)
+    footer = f"Import post ID: {item['id']}"
+    description_text = "\n".join(description).strip()
+    separator = "\n\n" if description_text else "\n"
+    available = max(0, 1024 - len(header_text) - len(separator) - len(footer))
+    description_text = description_text[:available].rstrip()
+    if description_text:
+        return f"{header_text}\n\n{description_text}\n\n{footer}"
+    return f"{header_text}\n{footer}"
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
     # Validate source membership and destination posting rights before queuing the scan.
