@@ -44,12 +44,18 @@ def cipher() -> AESGCM:
 def seal(value: dict[str, Any]) -> str:
     nonce = os.urandom(12)
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-    encrypted = cipher().encrypt(nonce, raw, b"kinocinema-import-v1")
+    compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+    payload = b"GZ1" + compressed if len(compressed) + 3 < len(raw) else b"JS1" + raw
+    encrypted = cipher().encrypt(nonce, payload, b"kinocinema-import-v1")
     return base64.urlsafe_b64encode(nonce + encrypted).decode()
 
 def unseal(value: str) -> dict[str, Any]:
     raw = base64.urlsafe_b64decode(value.encode())
     data = cipher().decrypt(raw[:12], raw[12:], b"kinocinema-import-v1")
+    if data.startswith(b"GZ1"):
+        data = gzip.decompress(data[3:])
+    elif data.startswith(b"JS1"):
+        data = data[3:]
     return json.loads(data.decode())
 
 async def bridge_request(payload: dict[str, Any], token: str | None = None) -> dict[str, Any]:
@@ -75,6 +81,8 @@ async def bridge_request(payload: dict[str, Any], token: str | None = None) -> d
             if response.status_code in (408, 425, 429, 500, 502, 503, 504) and attempt < 2:
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue
+            if response.status_code >= 500:
+                log.error("Cloudflare bridge HTTP %s action=%s body=%s", response.status_code, payload.get("action"), (response.text or "")[:1200])
             if response.status_code >= 400 or not result.get("ok"):
                 reason = str(result.get("reason") or "")
                 if response.status_code == 403 and reason == "token_not_found_or_expired":
@@ -853,6 +861,7 @@ async def repair_series_state(client: TelegramClient, state: dict[str, Any], tok
     job["remaining"] = sum(1 for item in items if not item.get("done"))
     job["updated_at"] = datetime.now(timezone.utc).isoformat()
     state["job"] = job
+    job.pop("series_groups", None)
     state["series_repair"] = repair
     state.pop("series_repair_groups", None)
     state["session"] = client.session.save()
@@ -937,7 +946,9 @@ async def reset_series_repair_endpoint(x_import_bridge_key: str | None = Header(
             job["series"] = len(groups)
             job["remaining"] = sum(1 for item in items if not item["done"])
             job["updated_at"] = datetime.now(timezone.utc).isoformat()
+            job.pop("series_groups", None)
             state["job"] = job
+            state.pop("series_repair_groups", None)
             state["last_tick_at"] = None
             state["session"] = client.session.save()
             await write_state(state, token)
