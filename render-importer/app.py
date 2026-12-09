@@ -607,6 +607,97 @@ async def start_sync(x_import_bridge_key: str | None = Header(default=None)):
         finally:
             await client.disconnect()
 
+async def repair_series_state(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
+    job = state.get("job") or {}
+    items = job.get("items") or []
+    groups = build_series_groups(items)
+    if not groups:
+        raise HTTPException(status_code=409, detail="Tuzatish uchun serial guruhlari topilmadi.")
+
+    result = await bridge_request({"action": "migrate_series", "groups": groups}, token)
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail="Serial bazasi migratsiyasi bajarilmadi.")
+
+    records_by_source = {
+        int(row["source_message_id"]): row
+        for row in (result.get("records") or [])
+        if row.get("source_message_id") is not None
+    }
+    target = await channel_entity(client, TARGET_CHAT_ID)
+    edited = 0
+    edit_errors = 0
+    by_id = {int(item["id"]): item for item in items}
+
+    for source_id, record in records_by_source.items():
+        item = by_id.get(source_id)
+        if not item:
+            continue
+        item["is_series"] = True
+        item["series_code"] = str(record.get("series_code") or item["code"])
+        item["part"] = int(record.get("part") or item.get("part") or 1)
+        item["total"] = int(record.get("total") or item.get("total") or 1)
+        if record.get("title"):
+            item["title"] = str(record["title"])[:180]
+        if record.get("storage_message_id"):
+            try:
+                await client.edit_message(
+                    target,
+                    int(record["storage_message_id"]),
+                    build_caption(item),
+                )
+                edited += 1
+            except Exception as exc:
+                edit_errors += 1
+                item["caption_edit_error"] = type(exc).__name__
+            if edited % 20 == 0:
+                await asyncio.sleep(0.25)
+
+    job["items"] = items
+    job["series_groups"] = groups
+    job["series"] = len(groups)
+    job["remaining"] = sum(1 for item in items if not item.get("done"))
+    job["updated_at"] = datetime.now(timezone.utc).isoformat()
+    state["job"] = job
+    state["status"] = "importing"
+    state["series_repair"] = {
+        "groups": int(result.get("groups") or 0),
+        "migrated": int(result.get("migrated") or 0),
+        "placeholders": int(result.get("placeholders") or 0),
+        "captions_edited": edited,
+        "caption_edit_errors": edit_errors,
+        "repaired_at": datetime.now(timezone.utc).isoformat(),
+    }
+    state["session"] = client.session.save()
+    await write_state(state, token)
+    return {
+        "ok": True,
+        "status": "importing",
+        "groups": state["series_repair"]["groups"],
+        "migrated": state["series_repair"]["migrated"],
+        "placeholders": state["series_repair"]["placeholders"],
+        "captions_edited": edited,
+        "caption_edit_errors": edit_errors,
+        "remaining": job["remaining"],
+    }
+
+
+@app.post("/bridge/repair-series")
+async def repair_series_endpoint(x_import_bridge_key: str | None = Header(default=None)):
+    token = require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state(token)
+        if state.get("status") != "importing" or not state.get("job"):
+            raise HTTPException(status_code=409, detail="Davom etayotgan import holati topilmadi.")
+        if state.get("series_repair"):
+            return {"ok": True, "already_repaired": True, **state["series_repair"]}
+        client = await make_client(state)
+        try:
+            await check_admin_account(client)
+            return await repair_series_state(client, state, token)
+        finally:
+            await client.disconnect()
+
+
 @app.post("/bridge/status")
 async def status(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
