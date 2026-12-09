@@ -143,12 +143,13 @@ def is_video(message) -> bool:
 
 CODE_RE = re.compile(r"(?im)^\s*(?:kino\s*kodi|kino\s*kod|kod(?:i)?)\s*[:\-]\s*#?(\d{1,5})\s*$")
 CODE_FALLBACK_RE = re.compile(r"(?<!\d)#(\d{1,5})(?!\d)")
+CODE_PLAIN_RE = re.compile(r"(?m)^\s*(\d{1,5})\s*$")
 TITLE_RE = re.compile(r"(?im)^\s*kino\s*nomi\s*:\s*(.+?)\s*$")
 PART_RE = re.compile(r"(?im)^\s*(?:serial\s*)?(?:qismi|qism)\s*:\s*(\d+)\s*/\s*(\d+)\s*$")
 
 def parse_video(message) -> dict[str, Any] | None:
     text = (getattr(message, "message", None) or "").strip()
-    code_match = CODE_RE.search(text) or CODE_FALLBACK_RE.search(text)
+    code_match = CODE_RE.search(text) or CODE_FALLBACK_RE.search(text) or CODE_PLAIN_RE.search(text)
     if not code_match:
         return None
     code = code_match.group(1)
@@ -239,7 +240,7 @@ def build_caption(item: dict[str, Any]) -> str:
             if description and description[-1] != "":
                 description.append("")
             continue
-        if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.fullmatch(row) or PART_RE.match(row):
+        if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.fullmatch(row) or CODE_PLAIN_RE.fullmatch(row) or PART_RE.match(row):
             continue
         if re.match(r"(?i)^import\s*post\s*id\s*:", row):
             continue
