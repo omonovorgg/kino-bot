@@ -906,6 +906,80 @@ async def repair_series_endpoint(x_import_bridge_key: str | None = Header(defaul
 
 
 
+@app.post("/bridge/reset-series-repair")
+async def reset_series_repair_endpoint(x_import_bridge_key: str | None = Header(default=None)):
+    token = require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state(token)
+        if state.get("status") != "importing" or not state.get("job"):
+            raise HTTPException(status_code=409, detail="Davom etayotgan import holati topilmadi.")
+
+        client = await make_client(state)
+        try:
+            await check_admin_account(client)
+            target = await channel_entity(client, TARGET_CHAT_ID)
+            imported_ids: set[int] = set()
+            import_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
+            async for message in client.iter_messages(target, limit=15000):
+                match = import_re.search(getattr(message, "message", "") or "")
+                if match:
+                    imported_ids.add(int(match.group(1)))
+
+            job = state["job"]
+            items = job.get("items") or []
+            for item in items:
+                item["source_code"] = str(item.get("source_code") or item.get("code") or "")
+                item["done"] = int(item.get("id") or 0) in imported_ids
+                item["attempts"] = 0
+                item.pop("caption_edit_error", None)
+                item.pop("last_error", None)
+
+            groups = build_series_groups(items)
+            if not groups:
+                raise HTTPException(status_code=409, detail="Serial guruhlari qayta aniqlanmadi.")
+
+            state["series_repair"] = {
+                "groups_total": len(groups),
+                "groups_done": 0,
+                "migrated": 0,
+                "placeholders": 0,
+                "captions_edited": 0,
+                "caption_edit_errors": 0,
+                "complete": False,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "batch_size": 6,
+                "reset_reason": "rebuild_from_original_source_captions",
+            }
+            state["series_repair_groups"] = groups
+            job["items"] = items
+            job["series_groups"] = groups
+            job["series"] = len(groups)
+            job["remaining"] = sum(1 for item in items if not item["done"])
+            job["updated_at"] = datetime.now(timezone.utc).isoformat()
+            state["job"] = job
+            state["last_tick_at"] = None
+            state["session"] = client.session.save()
+            await write_state(state, token)
+            return {
+                "ok": True,
+                "groups_total": len(groups),
+                "items": len(items),
+                "already_in_archive": len(imported_ids),
+                "remaining": job["remaining"],
+                "series_preview": [
+                    {
+                        "title": group["title"],
+                        "series_code": group["series_code"],
+                        "parts": len(group["items"]),
+                        "codes": [x["code"] for x in group["items"][:4]],
+                    }
+                    for group in groups[:12]
+                ],
+            }
+        finally:
+            await client.disconnect()
+
+
 @app.post("/bridge/inspect-target-messages")
 async def inspect_target_messages(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
