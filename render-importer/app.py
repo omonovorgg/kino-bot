@@ -464,9 +464,9 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                     "already_imported": job["already_imported"],
                     "series": job["series"],
                 }
-                await logout_and_clear(state)
                 state["summary"] = summary
                 await write_state(state, token)
+                await logout_and_clear(state)
                 return {"ok": True, "active": False, "status": "completed", **summary}
             return {
                 "ok": True,
