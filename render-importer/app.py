@@ -58,30 +58,48 @@ async def bridge_request(payload: dict[str, Any], token: str | None = None) -> d
         raise RuntimeError("Import access token is missing or invalid")
     data = dict(payload)
     data["token"] = access_token
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(
-            BRIDGE_URL,
-            json=data,
-            headers={"X-Import-Bridge-Key": access_token},
-        )
-    try:
-        result = response.json()
-    except Exception:
-        result = {}
-    if response.status_code >= 400 or not result.get("ok"):
-        reason = str(result.get("reason") or "")
-        if response.status_code == 403 and reason == "token_not_found_or_expired":
-            detail = "Import havolasi eskirgan yoki bekor qilingan. Botdan yangi import havolasini oling."
-        elif response.status_code == 403 and reason == "admin_not_authorized":
-            detail = "Ushbu havola superadmin akkauntiga tegishli emas."
-        elif response.status_code == 403:
-            detail = "Cloudflare import havolasini rad etdi. Botdan yangi havola oling."
-        elif response.status_code == 401:
-            detail = "Import havolasining token formati noto‘g‘ri."
-        else:
-            detail = "Cloudflare import xizmati javob bermadi (" + str(response.status_code) + ")."
-        raise HTTPException(status_code=response.status_code if response.status_code >= 400 else 502, detail=detail)
-    return result
+
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
+                response = await client.post(
+                    BRIDGE_URL,
+                    json=data,
+                    headers={"X-Import-Bridge-Key": access_token},
+                )
+            try:
+                result = response.json()
+            except Exception:
+                result = {}
+            if response.status_code in (408, 425, 429, 500, 502, 503, 504) and attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            if response.status_code >= 400 or not result.get("ok"):
+                reason = str(result.get("reason") or "")
+                if response.status_code == 403 and reason == "token_not_found_or_expired":
+                    detail = "Import havolasi eskirgan yoki bekor qilingan. Botdan yangi import havolasini oling."
+                elif response.status_code == 403 and reason == "admin_not_authorized":
+                    detail = "Ushbu havola superadmin akkauntiga tegishli emas."
+                elif response.status_code == 403:
+                    detail = "Cloudflare import havolasini rad etdi. Botdan yangi havola oling."
+                elif response.status_code == 401:
+                    detail = "Import havolasining token formati noto‘g‘ri."
+                else:
+                    detail = "Cloudflare import xizmati javob bermadi (" + str(response.status_code) + ")."
+                raise HTTPException(status_code=response.status_code if response.status_code >= 400 else 502, detail=detail)
+            return result
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_error = exc
+            log.warning("Cloudflare bridge request timed out or disconnected (attempt %s/3, action=%s)", attempt + 1, payload.get("action"))
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+        except HTTPException:
+            raise
+
+    raise HTTPException(status_code=504, detail="Cloudflare bilan aloqa vaqtincha sekin. Holat saqlangan; keyingi avtomatik urinish davom ettiradi.") from last_error
+
 
 async def read_state(token: str) -> dict[str, Any]:
     result = await bridge_request({"action": "get", "key": "runtime"}, token)
