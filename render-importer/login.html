@@ -36,7 +36,7 @@ button{width:100%;border:0;border-radius:12px;padding:14px;color:white;font-weig
 (()=> {
 "use strict";
 const $=id=>document.getElementById(id);
-const token=new URL(location.href).searchParams.get("token")||"";
+const initialUrl=new URL(location.href);const token=new URLSearchParams(initialUrl.hash.slice(1)).get("token")||initialUrl.searchParams.get("token")||"";history.replaceState(null,"",initialUrl.pathname);
 let pollTimer=null, active=false;
 const auth=()=>({"Authorization":"Bearer "+token,"Content-Type":"application/json"});
 const status=(s,good=false)=>{$("status").textContent=s;$("status").className="note "+(good?"good":"");};
