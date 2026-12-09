@@ -259,6 +259,10 @@ async def start_import(client: TelegramClient, state: dict[str, Any], token: str
     await write_state(state, token)
     return scan
 
+@app.get("/")
+async def home():
+    return {"ok": True, "service": "kinocinema-importer"}
+
 @app.get("/health")
 async def health():
     return {"ok": True, "service": "kinocinema-importer", "version": "1.0.0"}
@@ -276,7 +280,7 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
         state = {
             "api_id": API_ID_DEFAULT,
             "api_hash": api_hash,
-            "ui_token": str(payload.get("ui_token") or ""),
+            "ui_token": str(payload.get("ui_token") or token),
             "status": "credentials_ready",
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -369,7 +373,7 @@ async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | No
         finally:
             await client.disconnect()
 
-async def logout_and_clear(state: dict[str, Any]) -> None:
+async def logout_and_clear(state: dict[str, Any], token: str) -> None:
     try:
         client = await make_client(state)
         try:
@@ -466,7 +470,7 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                 }
                 state["summary"] = summary
                 await write_state(state, token)
-                await logout_and_clear(state)
+                await logout_and_clear(state, token)
                 return {"ok": True, "active": False, "status": "completed", **summary}
             return {
                 "ok": True,
@@ -518,7 +522,7 @@ async def cancel(x_import_bridge_key: str | None = Header(default=None)):
     async with lock:
         state = await read_state(token)
         if state.get("session"):
-            await logout_and_clear(state)
+            await logout_and_clear(state, token)
         else:
             await delete_state()
         return {"ok": True, "status": "cancelled"}
