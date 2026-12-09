@@ -277,7 +277,7 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
         raise HTTPException(status_code=400, detail="API_HASH 32 ta hexadecimal belgidan iborat bo‘lishi kerak.")
     async with lock:
         state = await read_state(token)
-        if state.get("status") == "importing":
+        if state.get("status") in ("scanning", "importing"):
             raise HTTPException(status_code=409, detail="Import davom etmoqda.")
         state = {
             "api_id": API_ID_DEFAULT,
@@ -369,6 +369,8 @@ async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | No
             await client.sign_in(password=password)
             scan = await start_import(client, state, token)
             return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
+        except HTTPException:
+            raise
         except Exception as exc:
             log.warning("Telegram 2FA verification failed: %s", type(exc).__name__)
             raise HTTPException(status_code=401, detail="2FA paroli noto‘g‘ri yoki Telegram kirishni rad etdi.")
@@ -551,8 +553,11 @@ async def cancel(x_import_bridge_key: str | None = Header(default=None)):
         state = await read_state(token)
         if state.get("session"):
             await logout_and_clear(state, token)
-        else:
-            await delete_state()
+        await delete_state(token)
+        try:
+            await bridge_request({"action": "revoke_token"}, token)
+        except Exception:
+            log.warning("Could not revoke cancelled importer token")
         return {"ok": True, "status": "cancelled"}
 
 
