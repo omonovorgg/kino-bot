@@ -168,7 +168,7 @@ def parse_video(message) -> dict[str, Any] | None:
     part_match = PART_RE.search(text)
     part = int(part_match.group(1)) if part_match else None
     total = int(part_match.group(2)) if part_match else None
-    return {"id": int(message.id), "code": code, "title": title[:180], "part": part, "declared_total": total}
+    return {"id": int(message.id), "code": code, "title": title[:180], "part": part, "declared_total": total, "source_caption": text[:4000]}
 
 async def scan_source(client: TelegramClient) -> dict[str, Any]:
     source = await channel_entity(client, SOURCE_CHAT_ID)
@@ -230,14 +230,35 @@ async def scan_source(client: TelegramClient) -> dict[str, Any]:
     }
 
 def build_caption(item: dict[str, Any]) -> str:
+    source = str(item.get("source_caption") or "")
+    description: list[str] = []
+    title_line_skipped = False
+    for line in source.splitlines():
+        row = line.strip()
+        if not row:
+            if description and description[-1] != "":
+                description.append("")
+            continue
+        if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.search(row) or PART_RE.match(row):
+            continue
+        if re.match(r"(?i)^import\\s*post\\s*id\\s*:", row):
+            continue
+        if not title_line_skipped and row[:180] == str(item["title"])[:180]:
+            title_line_skipped = True
+            continue
+        description.append(row)
     lines = [
         f"Kino nomi: {item['title']}",
         f"Kino kodi: #{item['code']}",
     ]
     if item.get("is_series"):
         lines.append(f"Serial qismi: {item.get('part') or 1}/{item.get('total') or 1}")
+    if description:
+        lines.append("")
+        lines.extend(description)
+    lines.append("")
     lines.append(f"Import post ID: {item['id']}")
-    return "\n".join(lines)[:1024]
+    return "\\n".join(lines)[:1024]
 
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
