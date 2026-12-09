@@ -153,11 +153,11 @@ def is_video(message) -> bool:
             return True
     return False
 
-CODE_RE = re.compile(r"(?im)^\s*(?:kino\s*kodi|kino\s*kod|kod(?:i)?)\s*[:\-]\s*#?(\d{1,5})\s*$")
+CODE_RE = re.compile(r"(?im)^\s*[\W_]*(?:kino\s*kodi|kino\s*kod|kod(?:i)?)\s*[:\-]\s*#?(\d{1,5})\s*$")
 CODE_FALLBACK_RE = re.compile(r"(?<!\d)#(\d{1,5})(?!\d)")
 CODE_PLAIN_RE = re.compile(r"(?m)^\s*(\d{1,5})\s*$")
-TITLE_RE = re.compile(r"(?im)^\s*kino\s*nomi\s*:\s*(.+?)\s*$")
-PART_RE = re.compile(r"(?im)^\s*(?:serial\s*)?(?:qismi|qism)\s*:\s*(\d+)\s*/\s*(\d+)\s*$")
+TITLE_RE = re.compile(r"(?im)^\s*[\W_]*kino\s*nomi\s*:\s*(.+?)\s*$")
+PART_RE = re.compile(r"(?im)^\s*[\W_]*(?:serial\s*)?(?:qismi|qism)\s*:\s*(\d+)\s*/\s*(\d+)\s*$")
 
 def parse_video(message) -> dict[str, Any] | None:
     text = (getattr(message, "message", None) or "").strip()
