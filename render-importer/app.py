@@ -160,7 +160,14 @@ def parse_video(message) -> dict[str, Any] | None:
     if not title:
         for line in text.splitlines():
             row = line.strip()
-            if not row or re.match(r"(?i)^(kino\s*kodi|kod|serial\s*qismi|qismi|import\s*post\s*id)\s*:", row):
+            if (
+                not row
+                or CODE_RE.match(row)
+                or CODE_FALLBACK_RE.fullmatch(row)
+                or CODE_PLAIN_RE.fullmatch(row)
+                or PART_RE.match(row)
+                or re.match(r"(?i)^import\s*post\s*id\s*:", row)
+            ):
                 continue
             title = row[:180]
             break
