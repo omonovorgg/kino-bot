@@ -1,0 +1,522 @@
+import os
+import re
+import json
+import time
+import base64
+import asyncio
+import logging
+from typing import Any
+from datetime import datetime, timezone
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from telethon import TelegramClient, utils
+from telethon.sessions import StringSession
+from telethon.errors import SessionPasswordNeededError, FloodWaitError, PhoneCodeInvalidError, PhoneCodeExpiredError, PhoneNumberInvalidError
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("kinocinema-importer")
+
+ADMIN_ID = 2109569429
+ADMIN_USERNAME = "omono_v"
+API_ID_DEFAULT = 39117455
+SOURCE_CHAT_ID = -1003863001827
+TARGET_CHAT_ID = -1005854967072
+BRIDGE_URL = "https://kinocinema-bot.omonovorg.workers.dev/import-bridge/state"
+BRIDGE_SECRET = os.environ.get("IMPORT_BRIDGE_SECRET", "")
+ENC_KEY_HEX = os.environ.get("IMPORT_ENCRYPTION_KEY", "")
+BATCH_SIZE = 25
+SEND_DELAY = 0.30
+
+app = FastAPI(title="KinoCinema Telegram Importer", docs_url=None, redoc_url=None)
+lock = asyncio.Lock()
+
+def cipher() -> AESGCM:
+    if len(ENC_KEY_HEX) != 64:
+        raise RuntimeError("Encryption key is not configured")
+    return AESGCM(bytes.fromhex(ENC_KEY_HEX))
+
+def seal(value: dict[str, Any]) -> str:
+    nonce = os.urandom(12)
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    encrypted = cipher().encrypt(nonce, raw, b"kinocinema-import-v1")
+    return base64.urlsafe_b64encode(nonce + encrypted).decode()
+
+def unseal(value: str) -> dict[str, Any]:
+    raw = base64.urlsafe_b64decode(value.encode())
+    data = cipher().decrypt(raw[:12], raw[12:], b"kinocinema-import-v1")
+    return json.loads(data.decode())
+
+async def bridge_request(payload: dict[str, Any]) -> dict[str, Any]:
+    if not BRIDGE_SECRET:
+        raise RuntimeError("Bridge secret is not configured")
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            BRIDGE_URL,
+            json=payload,
+            headers={"X-Import-Bridge-Key": BRIDGE_SECRET},
+        )
+    if response.status_code >= 400:
+        raise RuntimeError("Secure state storage is unavailable")
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError("Secure state storage rejected the request")
+    return result
+
+async def read_state() -> dict[str, Any]:
+    result = await bridge_request({"action": "get", "key": "runtime"})
+    value = result.get("value")
+    return unseal(value) if value else {}
+
+async def write_state(state: dict[str, Any]) -> None:
+    await bridge_request({"action": "set", "key": "runtime", "value": seal(state)})
+
+async def delete_state() -> None:
+    await bridge_request({"action": "delete", "key": "runtime"})
+
+def require_bridge(secret: str | None) -> None:
+    if not BRIDGE_SECRET or not secret or not __import__("hmac").compare_digest(secret, BRIDGE_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+def clean_phone(value: str) -> str:
+    phone = re.sub(r"[^\d+]", "", value.strip())
+    if not re.fullmatch(r"\+?\d{7,15}", phone):
+        raise HTTPException(status_code=400, detail="Telefon raqam formati noto‘g‘ri. Masalan: +998901234567")
+    return phone if phone.startswith("+") else "+" + phone
+
+async def make_client(state: dict[str, Any]) -> TelegramClient:
+    if not state.get("session") or not state.get("api_hash"):
+        raise HTTPException(status_code=409, detail="Telegram akkaunt sessiyasi yo‘q. Loginni qaytadan boshlang.")
+    client = TelegramClient(
+        StringSession(state["session"]),
+        int(state.get("api_id") or API_ID_DEFAULT),
+        state["api_hash"],
+        connection_retries=5,
+        request_retries=5,
+        timeout=25,
+        flood_sleep_threshold=0,
+    )
+    await client.connect()
+    return client
+
+async def check_admin_account(client: TelegramClient) -> dict[str, Any]:
+    me = await client.get_me()
+    username = (getattr(me, "username", None) or "").lower()
+    if int(me.id) != ADMIN_ID or username != ADMIN_USERNAME:
+        try:
+            await client.log_out()
+        except Exception:
+            await client.disconnect()
+        raise HTTPException(status_code=403, detail="Ulangan Telegram akkaunti ruxsat etilmagan. Faqat @omono_v.")
+    return {"id": int(me.id), "username": username, "first_name": getattr(me, "first_name", "") or ""}
+
+async def channel_entity(client: TelegramClient, marked_id: int):
+    async for dialog in client.iter_dialogs(limit=1000):
+        try:
+            if int(utils.get_peer_id(dialog.entity)) == marked_id:
+                return dialog.entity
+        except Exception:
+            continue
+    raise HTTPException(status_code=400, detail=f"Telegram akkauntida {marked_id} kanali topilmadi. Avval ikkala kanalga ham a'zo bo‘ling.")
+
+def is_video(message) -> bool:
+    if getattr(message, "video", None):
+        return True
+    document = getattr(message, "document", None)
+    if not document:
+        return False
+    mime = (getattr(document, "mime_type", None) or "").lower()
+    if mime.startswith("video/"):
+        return True
+    for attr in getattr(document, "attributes", []) or []:
+        if attr.__class__.__name__ == "DocumentAttributeVideo":
+            return True
+    return False
+
+CODE_RE = re.compile(r"(?im)^\s*(?:kino\s*kodi|kino\s*kod|kod(?:i)?)\s*[:\-]\s*#?(\d{1,5})\s*$")
+CODE_FALLBACK_RE = re.compile(r"(?<!\d)#(\d{1,5})(?!\d)")
+TITLE_RE = re.compile(r"(?im)^\s*kino\s*nomi\s*:\s*(.+?)\s*$")
+PART_RE = re.compile(r"(?im)^\s*(?:serial\s*)?(?:qismi|qism)\s*:\s*(\d+)\s*/\s*(\d+)\s*$")
+
+def parse_video(message) -> dict[str, Any] | None:
+    text = (getattr(message, "message", None) or "").strip()
+    code_match = CODE_RE.search(text) or CODE_FALLBACK_RE.search(text)
+    if not code_match:
+        return None
+    code = code_match.group(1)
+    if not code or not code.isdigit():
+        return None
+    title_match = TITLE_RE.search(text)
+    title = title_match.group(1).strip() if title_match else ""
+    if not title:
+        for line in text.splitlines():
+            row = line.strip()
+            if not row or re.match(r"(?i)^(kino\s*kodi|kod|serial\s*qismi|qismi|import\s*post\s*id)\s*:", row):
+                continue
+            title = row[:180]
+            break
+    if not title:
+        title = f"Kino {code}"
+    part_match = PART_RE.search(text)
+    part = int(part_match.group(1)) if part_match else None
+    total = int(part_match.group(2)) if part_match else None
+    return {"id": int(message.id), "code": code, "title": title[:180], "part": part, "declared_total": total}
+
+async def scan_source(client: TelegramClient) -> dict[str, Any]:
+    source = await channel_entity(client, SOURCE_CHAT_ID)
+    target = await channel_entity(client, TARGET_CHAT_ID)
+    items: list[dict[str, Any]] = []
+    missing_code = 0
+    scanned = 0
+    async for message in client.iter_messages(source, reverse=True, limit=10000):
+        scanned += 1
+        if not is_video(message):
+            continue
+        parsed = parse_video(message)
+        if not parsed:
+            missing_code += 1
+            continue
+        items.append(parsed)
+    if not items:
+        raise HTTPException(status_code=400, detail="Manba kanalda kodli video topilmadi.")
+    code_counts: dict[str, int] = {}
+    for item in items:
+        code_counts[item["code"]] = code_counts.get(item["code"], 0) + 1
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        groups.setdefault(item["code"], []).append(item)
+    for code, group in groups.items():
+        is_series = len(group) > 1
+        group_total = max(
+            [x["declared_total"] for x in group if x.get("declared_total")] or [len(group)]
+        )
+        for index, item in enumerate(group, start=1):
+            item["is_series"] = is_series
+            item["part"] = item.get("part") or (index if is_series else None)
+            item["total"] = item.get("declared_total") or (group_total if is_series else None)
+            item["done"] = False
+            item["attempts"] = 0
+    # Destination history is inspected for source IDs already imported by an earlier run.
+    imported_ids: set[int] = set()
+    imported_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
+    async for message in client.iter_messages(target, limit=15000):
+        match = imported_re.search(getattr(message, "message", "") or "")
+        if match:
+            imported_ids.add(int(match.group(1)))
+    already = 0
+    for item in items:
+        if item["id"] in imported_ids:
+            item["done"] = True
+            already += 1
+    return {
+        "items": items,
+        "scanned": scanned,
+        "video_count": len(items) + missing_code,
+        "ready": len(items),
+        "missing_code": missing_code,
+        "already_imported": already,
+        "copied": already,
+        "failed": 0,
+        "groups": len(groups),
+        "series": sum(1 for value in groups.values() if len(value) > 1),
+    }
+
+def build_caption(item: dict[str, Any]) -> str:
+    lines = [
+        f"Kino nomi: {item['title']}",
+        f"Kino kodi: #{item['code']}",
+    ]
+    if item.get("is_series"):
+        lines.append(f"Serial qismi: {item.get('part') or 1}/{item.get('total') or 1}")
+    lines.append(f"Import post ID: {item['id']}")
+    return "\n".join(lines)[:1024]
+
+async def start_import(client: TelegramClient, state: dict[str, Any]) -> dict[str, Any]:
+    account = await check_admin_account(client)
+    # These lookups also prove that this account can see both source and target channels.
+    await channel_entity(client, SOURCE_CHAT_ID)
+    await channel_entity(client, TARGET_CHAT_ID)
+    scan = await scan_source(client)
+    state.update({
+        "status": "importing",
+        "account": account,
+        "job": scan,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "last_notice_count": scan["copied"],
+        "last_tick_at": None,
+        "pause_until": 0,
+    })
+    state["session"] = client.session.save()
+    await write_state(state)
+    return scan
+
+@app.get("/health")
+async def health():
+    return {"ok": True, "service": "kinocinema-importer", "version": "1.0.0"}
+
+@app.post("/bridge/set-credentials")
+async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    api_hash = str(payload.get("api_hash", "")).strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+        raise HTTPException(status_code=400, detail="API_HASH 32 ta hexadecimal belgidan iborat bo‘lishi kerak.")
+    async with lock:
+        state = await read_state()
+        if state.get("status") == "importing":
+            raise HTTPException(status_code=409, detail="Import davom etmoqda.")
+        state = {
+            "api_id": API_ID_DEFAULT,
+            "api_hash": api_hash,
+            "status": "credentials_ready",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await write_state(state)
+    return {"ok": True}
+
+@app.post("/bridge/request-code")
+async def request_code(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    phone = clean_phone(str(payload.get("phone", "")))
+    async with lock:
+        state = await read_state()
+        if not state.get("api_hash"):
+            raise HTTPException(status_code=409, detail="Avval API ma'lumotlarini kiriting.")
+        client = TelegramClient(StringSession(), int(state.get("api_id") or API_ID_DEFAULT), state["api_hash"], connection_retries=5, request_retries=5, timeout=25)
+        try:
+            await client.connect()
+            sent = await client.send_code_request(phone)
+            state.update({
+                "session": client.session.save(),
+                "phone": phone,
+                "phone_code_hash": sent.phone_code_hash,
+                "status": "code_sent",
+                "code_sent_at": datetime.now(timezone.utc).isoformat(),
+            })
+            await write_state(state)
+        except PhoneNumberInvalidError:
+            raise HTTPException(status_code=400, detail="Telegram telefon raqamini qabul qilmadi. Raqamni xalqaro formatda yuboring.")
+        except Exception as exc:
+            log.warning("Telegram code request failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Telegram kod yubora olmadi. Raqamni va API ma'lumotlarini tekshiring.")
+        finally:
+            await client.disconnect()
+    return {"ok": True, "sent": True}
+
+@app.post("/bridge/verify-code")
+async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    code = re.sub(r"\D", "", str(payload.get("code", "")))
+    if not re.fullmatch(r"\d{3,8}", code):
+        raise HTTPException(status_code=400, detail="Telegram kodi formati noto‘g‘ri.")
+    async with lock:
+        state = await read_state()
+        if state.get("status") != "code_sent":
+            raise HTTPException(status_code=409, detail="Kod so‘rash bosqichi topilmadi. Telefon raqamini qayta yuboring.")
+        client = await make_client(state)
+        try:
+            try:
+                await client.sign_in(phone=state["phone"], code=code, phone_code_hash=state["phone_code_hash"])
+            except SessionPasswordNeededError:
+                state["session"] = client.session.save()
+                state["status"] = "password_needed"
+                await write_state(state)
+                return {"ok": True, "status": "password_needed"}
+            scan = await start_import(client, state)
+            return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
+        except PhoneCodeInvalidError:
+            raise HTTPException(status_code=400, detail="Telegram kodi noto‘g‘ri. Yangi kod so‘rang yoki qayta kiriting.")
+        except PhoneCodeExpiredError:
+            state["status"] = "credentials_ready"
+            state.pop("phone_code_hash", None)
+            await write_state(state)
+            raise HTTPException(status_code=400, detail="Telegram kodi eskirgan. Telefon raqamini qayta yuboring.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Telegram code verification failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Telegram akkauntini tasdiqlab bo‘lmadi. Kod va raqamni tekshiring.")
+        finally:
+            await client.disconnect()
+
+@app.post("/bridge/verify-password")
+async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    password = str(payload.get("password", ""))
+    if not password or len(password) > 256:
+        raise HTTPException(status_code=400, detail="2FA parolini kiriting.")
+    async with lock:
+        state = await read_state()
+        if state.get("status") != "password_needed":
+            raise HTTPException(status_code=409, detail="2FA bosqichi faol emas.")
+        client = await make_client(state)
+        try:
+            await client.sign_in(password=password)
+            scan = await start_import(client, state)
+            return {"ok": True, "status": "importing", "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
+        except Exception as exc:
+            log.warning("Telegram 2FA verification failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=401, detail="2FA paroli noto‘g‘ri yoki Telegram kirishni rad etdi.")
+        finally:
+            await client.disconnect()
+
+async def logout_and_clear(state: dict[str, Any]) -> None:
+    try:
+        client = await make_client(state)
+        try:
+            await client.log_out()
+        finally:
+            await client.disconnect()
+    except Exception:
+        pass
+    for key in ("session", "api_hash", "phone", "phone_code_hash", "api_id", "pause_until"):
+        state.pop(key, None)
+    state["status"] = "completed"
+    state["completed_at"] = datetime.now(timezone.utc).isoformat()
+    await write_state(state)
+
+@app.post("/bridge/tick")
+async def tick(x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state()
+        if state.get("status") != "importing" or not state.get("job"):
+            return {"ok": True, "active": False, "status": state.get("status", "idle")}
+        if float(state.get("pause_until") or 0) > time.time():
+            return {"ok": True, "active": True, "paused": True, "status": "paused", "retry_at": int(state["pause_until"])}
+        client = await make_client(state)
+        copied_this_tick = 0
+        try:
+            await check_admin_account(client)
+            source = await channel_entity(client, SOURCE_CHAT_ID)
+            target = await channel_entity(client, TARGET_CHAT_ID)
+            job = state["job"]
+            items = job["items"]
+            # Recover any copy which reached the target just before a process restart.
+            recent_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
+            recent_done: set[int] = set()
+            async for recent in client.iter_messages(target, limit=60):
+                match = recent_re.search(getattr(recent, "message", "") or "")
+                if match:
+                    recent_done.add(int(match.group(1)))
+            for item in items:
+                if item["id"] in recent_done and not item.get("done"):
+                    item["done"] = True
+                    job["copied"] += 1
+            pending = [item for item in items if not item.get("done")][:BATCH_SIZE]
+            for item in pending:
+                messages = await client.get_messages(source, ids=item["id"])
+                message = messages[0] if isinstance(messages, (list, tuple)) and messages else messages
+                if not message or not getattr(message, "media", None) or not is_video(message):
+                    item["done"] = True
+                    item["failed"] = "source_media_missing"
+                    job["failed"] += 1
+                    job["copied"] += 0
+                    await write_state(state)
+                    continue
+                try:
+                    await client.send_file(target, message.media, caption=build_caption(item), force_document=False, supports_streaming=True)
+                    item["done"] = True
+                    item["attempts"] = int(item.get("attempts", 0)) + 1
+                    job["copied"] += 1
+                    copied_this_tick += 1
+                    state["session"] = client.session.save()
+                    await write_state(state)
+                    await asyncio.sleep(SEND_DELAY)
+                except FloodWaitError as exc:
+                    state["pause_until"] = time.time() + int(exc.seconds) + 5
+                    state["session"] = client.session.save()
+                    await write_state(state)
+                    return {"ok": True, "active": True, "paused": True, "retry_after": int(exc.seconds), "copied": job["copied"], "total": job["ready"]}
+                except Exception as exc:
+                    item["attempts"] = int(item.get("attempts", 0)) + 1
+                    item["last_error"] = type(exc).__name__
+                    if item["attempts"] >= 3:
+                        item["done"] = True
+                        item["failed"] = type(exc).__name__
+                        job["failed"] += 1
+                    state["session"] = client.session.save()
+                    await write_state(state)
+                    if not item["done"]:
+                        break
+            job["items"] = items
+            job["updated_at"] = datetime.now(timezone.utc).isoformat()
+            state["last_tick_at"] = job["updated_at"]
+            await write_state(state)
+            remaining = sum(1 for item in items if not item.get("done"))
+            if remaining == 0:
+                summary = {
+                    "copied": job["copied"],
+                    "failed": job["failed"],
+                    "total": job["ready"],
+                    "missing_code": job["missing_code"],
+                    "already_imported": job["already_imported"],
+                    "series": job["series"],
+                }
+                await logout_and_clear(state)
+                state["summary"] = summary
+                await write_state(state)
+                return {"ok": True, "active": False, "status": "completed", **summary}
+            return {
+                "ok": True,
+                "active": True,
+                "status": "importing",
+                "copied": job["copied"],
+                "failed": job["failed"],
+                "total": job["ready"],
+                "remaining": remaining,
+                "copied_this_tick": copied_this_tick,
+                "series": job["series"],
+                "missing_code": job["missing_code"],
+            }
+        except FloodWaitError as exc:
+            state["pause_until"] = time.time() + int(exc.seconds) + 5
+            state["session"] = client.session.save()
+            await write_state(state)
+            return {"ok": True, "active": True, "paused": True, "retry_after": int(exc.seconds)}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Import tick failed: %s", type(exc).__name__)
+            state["last_error"] = type(exc).__name__
+            state["session"] = client.session.save()
+            await write_state(state)
+            return {"ok": False, "active": True, "error": "Telegram kanaliga ulanish yoki ko‘chirishda vaqtinchalik xato.", "error_type": type(exc).__name__}
+        finally:
+            await client.disconnect()
+
+@app.post("/bridge/status")
+async def status(x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    state = await read_state()
+    job = state.get("job") or {}
+    summary = state.get("summary") or {}
+    return {
+        "ok": True,
+        "status": state.get("status", "idle"),
+        "copied": job.get("copied", summary.get("copied", 0)),
+        "failed": job.get("failed", summary.get("failed", 0)),
+        "total": job.get("ready", summary.get("total", 0)),
+        "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
+        "series": job.get("series", summary.get("series", 0)),
+    }
+
+@app.post("/bridge/cancel")
+async def cancel(x_import_bridge_key: str | None = Header(default=None)):
+    require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state()
+        if state.get("session"):
+            await logout_and_clear(state)
+        else:
+            await delete_state()
+        return {"ok": True, "status": "cancelled"}
+
+@app.exception_handler(Exception)
+async def generic_error_handler(request, exc):
+    if isinstance(exc, HTTPException):
+        return await __import__("fastapi").exception_handlers.http_exception_handler(request, exc)
+    log.error("Unhandled importer error: %s", type(exc).__name__)
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=500, content={"detail": "Import xizmatida ichki xato."})
