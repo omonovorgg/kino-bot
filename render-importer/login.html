@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>KinoCinema — Xavfsiz Telegram ulanishi</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#090f1c;color:#edf3ff}
+*{box-sizing:border-box}body{margin:0;padding:24px 14px 40px;background:radial-gradient(circle at 20% 0,#183458,transparent 42%),#090f1c}
+main{max-width:520px;margin:auto}.card{background:#121e31;border:1px solid #2a3d59;border-radius:18px;padding:20px;margin:14px 0;box-shadow:0 10px 35px #0004}
+h1{font-size:21px;margin:0 0 5px}p{color:#aabbd4;line-height:1.55;font-size:14px}
+label{display:block;color:#c8d5e8;font-size:13px;margin:14px 0 6px}input{width:100%;padding:14px;background:#091321;color:#f2f6ff;border:1px solid #344966;border-radius:12px;font-size:16px;outline:none}input:focus{border-color:#4d8fff}
+button{width:100%;border:0;border-radius:12px;padding:14px;color:white;font-weight:700;font-size:15px;background:#2775e9;margin-top:12px}button.green{background:#179968}button.red{background:#a93649}button:disabled{opacity:.45}
+.hidden{display:none!important}.note{padding:12px;border-radius:12px;border:1px solid #324763;background:#0a1524;color:#c7d7ee;font-size:13px;white-space:pre-wrap;word-break:break-word;margin-top:12px}.warn{color:#ffcf91}.good{color:#83e4b8}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.stat{background:#0a1524;border:1px solid #2a3d59;border-radius:12px;padding:10px}.stat b{display:block;font-size:20px}.stat span{font-size:11px;color:#aabbd4}
+</style>
+</head>
+<body><main>
+<div class="card"><h1>🎬 KinoCinema — Telegram ulanishi</h1><p>Ushbu sahifa faqat KinoCinema superadmini uchun. API_HASH, Telegram kodi va 2FA paroli brauzer xotirasida saqlanmaydi. Kiritilgan qiymatlar shifrlangan ulanish orqali import xizmatiga yuboriladi.</p><div id="status" class="note">Himoyalangan havola tekshirilmoqda…</div></div>
+<section id="login" class="card hidden">
+<h2>1. Telegram API</h2>
+<label for="apiHash">API_HASH</label><input id="apiHash" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="my.telegram.org dan olingan API_HASH">
+<button id="saveHash" class="green">API ma'lumotini tasdiqlash</button>
+<div id="phoneStep" class="hidden">
+<h2>2. Telefon raqami</h2><label for="phone">Telegram telefon raqami</label><input id="phone" inputmode="tel" autocomplete="tel" placeholder="+998901234567">
+<button id="sendCode">Telegram kodini yuborish</button></div>
+<div id="codeStep" class="hidden">
+<h2>3. Tasdiqlash kodi</h2><label for="code">Telegram yuborgan kod</label><input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram kodi">
+<button id="verifyCode" class="green">Kodni tasdiqlash</button></div>
+<div id="passwordStep" class="hidden">
+<h2>4. Ikki bosqichli himoya</h2><label for="password">Telegram 2FA paroli</label><input id="password" type="password" autocomplete="current-password">
+<button id="verifyPassword" class="green">Parolni tasdiqlash</button></div>
+</section>
+<section id="progress" class="card hidden"><h2>📥 Import holati</h2><div class="stats"><div class="stat"><b id="copied">0</b><span>Ko‘chirildi</span></div><div class="stat"><b id="total">0</b><span>Jami video</span></div><div class="stat"><b id="failed">0</b><span>Xato</span></div></div><p id="extra">Import boshlanishini kutyapti…</p><button id="cancel" class="red">Importni to‘xtatish va akkauntdan chiqish</button></section>
+<div class="card"><p class="warn">⚠️ Faqat o‘zingizning Telegram akkauntingizni ulang. Kod va 2FA parolini hech kimga yubormang. Import tugashi bilan sessiya avtomatik bekor qilinadi.</p></div>
+</main>
+<script>
+(()=> {
+"use strict";
+const $=id=>document.getElementById(id);
+const token=new URL(location.href).searchParams.get("token")||"";
+let pollTimer=null, active=false;
+const auth=()=>({"Authorization":"Bearer "+token,"Content-Type":"application/json"});
+const status=(s,good=false)=>{$("status").textContent=s;$("status").className="note "+(good?"good":"");};
+async function request(path,body={}) {
+ const res=await fetch(path,{method:"POST",headers:auth(),body:JSON.stringify(body),cache:"no-store",credentials:"omit"});
+ const data=await res.json().catch(()=>({detail:"Server javobi o‘qilmadi."}));
+ if(!res.ok)throw new Error(data.detail||"So‘rov bajarilmadi ("+res.status+")");
+ return data;
+}
+function show(id){$(id).classList.remove("hidden");}
+function hide(id){$(id).classList.add("hidden");}
+async function poll(){
+ if(!active)return;
+ try{
+  const data=await request("/ui/status");
+  $("copied").textContent=Number(data.copied||0).toLocaleString("uz-UZ");
+  $("total").textContent=Number(data.total||0).toLocaleString("uz-UZ");
+  $("failed").textContent=Number(data.failed||0).toLocaleString("uz-UZ");
+  $("extra").textContent="📺 Serial guruhlari: "+(data.series||0)+" · ⚠️ Kodi topilmagan: "+(data.missing_code||0)+" · Holat: "+data.status;
+  if(data.status==="completed"){
+   active=false;clearInterval(pollTimer);$("extra").textContent+="\n✅ Import yakunlandi. Telegram sessiyasi bekor qilindi va maxfiy login ma'lumotlari o‘chirildi.";hide("login");$("cancel").disabled=true;status("Import yakunlandi. Bu havola endi ishlatilmaydi.",true);return;
+  }
+ }catch(e){$("extra").textContent="Holatni olishda vaqtinchalik xato: "+e.message+". Avtomatik qayta urinaman.";}
+}
+$("saveHash").onclick=async()=>{
+ const b=$("saveHash");b.disabled=true;
+ try{await request("/ui/credentials",{api_hash:$("apiHash").value.trim()});$("apiHash").value="";hide("saveHash");show("phoneStep");status("API ma'lumoti shifrlangan holda saqlandi.",true);}
+ catch(e){status(e.message);b.disabled=false;}
+};
+$("sendCode").onclick=async()=>{
+ const b=$("sendCode");b.disabled=true;
+ try{await request("/ui/request-code",{phone:$("phone").value.trim()});$("phone").value="";show("codeStep");status("Telegram login kodi yuborildi. Kodni shu sahifaga kiriting.",true);}
+ catch(e){status(e.message);b.disabled=false;}
+};
+$("verifyCode").onclick=async()=>{
+ const b=$("verifyCode");b.disabled=true;
+ try{const data=await request("/ui/verify-code",{code:$("code").value.trim()});$("code").value="";
+  if(data.status==="password_needed"){show("passwordStep");status("Telegram 2FA parolini so‘radi.");}
+  else if(data.status==="importing"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
+ }catch(e){status(e.message);b.disabled=false;}
+};
+$("verifyPassword").onclick=async()=>{
+ const b=$("verifyPassword");b.disabled=true;
+ try{const data=await request("/ui/verify-password",{password:$("password").value});$("password").value="";
+  if(data.status==="importing"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
+ }catch(e){$("password").value="";status(e.message);b.disabled=false;}
+};
+$("cancel").onclick=async()=>{
+ if(!confirm("Importni to‘xtatib, Telegram sessiyasidan chiqishni tasdiqlaysizmi?"))return;
+ $("cancel").disabled=true;
+ try{await request("/ui/cancel");active=false;clearInterval(pollTimer);hide("progress");status("Import to‘xtatildi. Telegram sessiyasi bekor qilindi va maxfiy ma'lumotlar o‘chirildi.",true);}
+ catch(e){$("cancel").disabled=false;status(e.message);}
+};
+(async()=>{
+ if(!token||token.length<32){status("Havola noto‘g‘ri. Botdagi import tugmasidan qayta oching.");return;}
+ try{const data=await request("/ui/check");if(!data.ok)throw new Error("Havola tasdiqlanmadi.");show("login");status("Himoyalangan havola tasdiqlandi. Faqat @omono_v akkaunti qabul qilinadi.",true);}
+ catch(e){status(e.message);}
+})();
+})();
+</script></body></html>
