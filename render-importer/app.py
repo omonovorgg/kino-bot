@@ -239,7 +239,7 @@ def build_caption(item: dict[str, Any]) -> str:
             if description and description[-1] != "":
                 description.append("")
             continue
-        if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.search(row) or PART_RE.match(row):
+        if TITLE_RE.match(row) or CODE_RE.match(row) or CODE_FALLBACK_RE.fullmatch(row) or PART_RE.match(row):
             continue
         if re.match(r"(?i)^import\s*post\s*id\s*:", row):
             continue
