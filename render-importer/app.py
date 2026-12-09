@@ -195,6 +195,13 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if key:
             buckets.setdefault(key, []).append(item)
 
+    def source_part(item: dict[str, Any]) -> tuple[int | None, int | None]:
+        caption = str(item.get("source_caption") or "")
+        match = PART_RE.search(caption)
+        if not match:
+            return None, None
+        return int(match.group(1)), int(match.group(2)) if match.group(2) else None
+
     candidates: list[list[dict[str, Any]]] = []
     for bucket in buckets.values():
         ordered = sorted(bucket, key=lambda x: int(x["id"]))
@@ -208,7 +215,7 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if len(run) >= 3:
             candidates.append(run)
 
-        explicit = [x for x in ordered if x.get("part")]
+        explicit = [x for x in ordered if source_part(x)[0] is not None]
         run = []
         for item in explicit:
             if run and int(item["id"]) - int(run[-1]["id"]) > 20:
@@ -232,35 +239,29 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         claimed.update(int(x["id"]) for x in ordered)
 
-        declared_parts = [
-            int(x["part"]) for x in ordered
-            if x.get("part") and int(x["part"]) > 0
+        parsed = {int(x["id"]): source_part(x)[0] for x in ordered}
+        declared_totals = [
+            source_part(x)[1] for x in ordered if source_part(x)[1] is not None
         ]
+        explicit_parts = [p for p in parsed.values() if p is not None]
         unique_explicit = (
-            len(declared_parts) == len(ordered)
-            and len(set(declared_parts)) == len(ordered)
+            len(explicit_parts) == len(ordered)
+            and len(set(explicit_parts)) == len(ordered)
         )
         assigned: dict[int, int] = {}
         if unique_explicit:
-            assigned = {int(x["id"]): int(x["part"]) for x in ordered}
+            assigned = {source_id: int(part) for source_id, part in parsed.items()}
         else:
-            used = set(declared_parts)
-            next_part = 1
-            for item in ordered:
-                source_id = int(item["id"])
-                if item.get("part") and int(item["part"]) > 0:
-                    assigned[source_id] = int(item["part"])
-                    continue
-                while next_part in used:
-                    next_part += 1
-                assigned[source_id] = next_part
-                used.add(next_part)
-                next_part += 1
+            # Do not reuse item["part"]: it may have been inferred by an earlier
+            # partial run. Chronological source message order is the canonical fallback.
+            for position, item in enumerate(ordered, start=1):
+                assigned[int(item["id"])] = position
 
-        declared_totals = [
-            int(x["declared_total"]) for x in ordered if x.get("declared_total")
-        ]
-        total = max([len(ordered), max(assigned.values(), default=0), *declared_totals])
+        total = max([
+            len(ordered),
+            max(assigned.values(), default=0),
+            *[int(x) for x in declared_totals],
+        ])
         first = ordered[0]
         series_code = str(first.get("source_code") or first["code"])
         title = str(first["title"]).strip()[:180]
@@ -307,6 +308,7 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             item.setdefault("attempts", 0)
 
     return groups
+
 
 
 def parse_video(message) -> dict[str, Any] | None:
@@ -385,7 +387,9 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     for item in items:
         code = str(item.get("source_code") or item["code"])
         if item["is_series"]:
-            exists = code in archived_episode_codes or code in target_episode_codes
+            # Episode identifiers are message-specific; codes can repeat across
+            # a serial, so only the original source message ID is a safe skip key.
+            exists = int(item["id"]) in target_import_ids
         else:
             exists = code in archived_movies or code in target_movie_codes
         if int(item["id"]) in target_import_ids or exists:
