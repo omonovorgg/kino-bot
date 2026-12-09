@@ -29,8 +29,8 @@ button{width:100%;border:0;border-radius:12px;padding:14px;color:white;font-weig
 <h2>4. Ikki bosqichli himoya</h2><label for="password">Telegram 2FA paroli</label><input id="password" type="password" autocomplete="current-password">
 <button id="verifyPassword" class="green">Parolni tasdiqlash</button></div>
 </section>
-<section id="progress" class="card hidden"><h2>📥 Import holati</h2><div class="stats"><div class="stat"><b id="copied">0</b><span>Ko‘chirildi</span></div><div class="stat"><b id="total">0</b><span>Jami video</span></div><div class="stat"><b id="failed">0</b><span>Xato</span></div></div><p id="extra">Import boshlanishini kutyapti…</p><button id="cancel" class="red">Importni to‘xtatish va akkauntdan chiqish</button></section>
-<div class="card"><p class="warn">⚠️ Faqat o‘zingizning Telegram akkauntingizni ulang. Kod va 2FA parolini hech kimga yubormang. Import tugashi bilan sessiya avtomatik bekor qilinadi.</p></div>
+<section id="progress" class="card hidden"><h2>📥 Server sinxronlash holati</h2><div class="stats"><div class="stat"><b id="copied">0</b><span>Yangi ko‘chirildi</span></div><div class="stat"><b id="total">0</b><span>Manbadagi video</span></div><div class="stat"><b id="failed">0</b><span>Xato</span></div></div><p id="extra">Sinxronlash holati tekshirilmoqda…</p><button id="syncNow" class="green hidden">🔄 Yangi kinolarni tekshirish va serverga yuklash</button><button id="cancel" class="red">🔐 Importni to‘xtatish va Telegram akkauntdan chiqish</button></section>
+<div class="card"><p class="warn">⚠️ Telegram sessiyasi keyingi bir bosishli sinxronlash uchun shifrlangan holda saqlanadi. Uni istalgan payt «Telegram akkauntdan chiqish» tugmasi bilan bekor qilishingiz mumkin. Kod va 2FA parolini hech kimga yubormang.</p></div>
 </main>
 <script>
 (()=> {
@@ -56,11 +56,18 @@ async function poll(){
   $("total").textContent=Number(data.total||0).toLocaleString("uz-UZ");
   $("failed").textContent=Number(data.failed||0).toLocaleString("uz-UZ");
   $("extra").textContent=(data.status==="scanning"?"Manba va maqsad kanallar tekshirilmoqda…":"📺 Serial guruhlari: "+(data.series||0)+" · ⚠️ Kodi topilmagan: "+(data.missing_code||0))+" · Holat: "+data.status+(data.error?"\n⚠️ "+data.error:"");
+  if(data.status==="ready"){
+   active=false;clearInterval(pollTimer);show("syncNow");$("syncNow").disabled=false;
+   $("extra").textContent+="\n✅ Tayyor. Mavjud nusxalar saqlandi, Telegram sessiyasi keyingi bir bosishli sinxronlash uchun shifrlangan holda qoldi.";
+   status("Ulangan akkaunt tayyor. Yangi postlar uchun pastdagi tugmani bosing.",true);return;
+  }
   if(data.status==="failed"){
-   active=false;clearInterval(pollTimer);hide("login");$("cancel").disabled=true;status("Import skanerlash bosqichida xato bilan to‘xtadi: "+(data.error||"Kanal ma'lumotlarini tekshiring."));return;
+   active=false;clearInterval(pollTimer);hide("login");
+   if(data.has_session){show("syncNow");$("syncNow").disabled=false;}
+   status("Sinxronlash xato bilan to‘xtadi: "+(data.error||"Kanal ma'lumotlarini tekshiring."));return;
   }
   if(data.status==="completed"){
-   active=false;clearInterval(pollTimer);$("extra").textContent+="\n✅ Import yakunlandi. Telegram sessiyasi bekor qilindi va maxfiy login ma'lumotlari o‘chirildi.";hide("login");$("cancel").disabled=true;status("Import yakunlandi. Bu havola endi ishlatilmaydi.",true);return;
+   active=false;clearInterval(pollTimer);hide("login");hide("progress");status("Telegram akkaunt sessiyasi uzilgan. Qayta ulash uchun loginni boshlang.");return;
   }
  }catch(e){$("extra").textContent="Holatni olishda vaqtinchalik xato: "+e.message+". Avtomatik qayta urinaman.";}
 }
@@ -87,16 +94,35 @@ $("verifyPassword").onclick=async()=>{
   if(data.status==="importing"||data.status==="scanning"){active=true;show("progress");hide("login");status("Telegram akkaunt tasdiqlandi. Import boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);}
  }catch(e){$("password").value="";status(e.message);b.disabled=false;}
 };
+$("syncNow").onclick=async()=>{
+ const b=$("syncNow");b.disabled=true;
+ try{
+  await request("/ui/sync");
+  hide("syncNow");active=true;status("Yangi postlarni tekshirish boshlandi.",true);await poll();pollTimer=setInterval(poll,15000);
+ }catch(e){b.disabled=false;status(e.message);}
+};
 $("cancel").onclick=async()=>{
- if(!confirm("Importni to‘xtatib, Telegram sessiyasidan chiqishni tasdiqlaysizmi?"))return;
+ if(!confirm("Importni to‘xtatib, Telegram sessiyasidan butunlay chiqishni tasdiqlaysizmi?"))return;
  $("cancel").disabled=true;
- try{await request("/ui/cancel");active=false;clearInterval(pollTimer);hide("progress");status("Import to‘xtatildi. Telegram sessiyasi bekor qilindi va maxfiy ma'lumotlar o‘chirildi.",true);}
+ try{await request("/ui/cancel");active=false;clearInterval(pollTimer);hide("progress");hide("login");status("Telegram sessiyasi bekor qilindi; shifrlangan sessiya va login ma'lumotlari o‘chirildi.",true);}
  catch(e){$("cancel").disabled=false;status(e.message);}
 };
 (async()=>{
  if(!token||token.length<32){status("Havola noto‘g‘ri. Botdagi import tugmasidan qayta oching.");return;}
- try{const data=await request("/ui/check");if(!data.ok)throw new Error("Havola tasdiqlanmadi.");show("login");status("Himoyalangan havola tasdiqlandi. Faqat @omono_v akkaunti qabul qilinadi.",true);}
- catch(e){status(e.message);}
+ try{
+  const check=await request("/ui/check");if(!check.ok)throw new Error("Havola tasdiqlanmadi.");
+  const data=await request("/ui/status");
+  status("Himoyalangan havola tasdiqlandi. Faqat @omono_v akkaunti qabul qilinadi.",true);
+  if(data.has_session&&(data.status==="ready"||data.status==="failed")){
+   hide("login");show("progress");show("syncNow");$("syncNow").disabled=false;
+   $("copied").textContent=Number(data.copied||0).toLocaleString("uz-UZ");$("total").textContent=Number(data.total||0).toLocaleString("uz-UZ");$("failed").textContent=Number(data.failed||0).toLocaleString("uz-UZ");
+   $("extra").textContent="📺 Serial guruhlari: "+(data.series||0)+" · Holat: "+data.status+"\nTelegram akkaunt saqlangan. Yangi postlarni bir bosishda sinxronlash mumkin.";
+  }else if(data.status==="scanning"||data.status==="importing"){
+   hide("login");show("progress");active=true;await poll();pollTimer=setInterval(poll,15000);
+  }else{
+   show("login");
+  }
+ }catch(e){status(e.message);}
 })();
 })();
 </script></body></html>
