@@ -63,11 +63,23 @@ async def bridge_request(payload: dict[str, Any], token: str | None = None) -> d
             json=data,
             headers={"X-Import-Bridge-Key": access_token},
         )
-    if response.status_code >= 400:
-        raise RuntimeError("Secure state storage is unavailable")
-    result = response.json()
-    if not result.get("ok"):
-        raise RuntimeError("Secure state storage rejected the request")
+    try:
+        result = response.json()
+    except Exception:
+        result = {}
+    if response.status_code >= 400 or not result.get("ok"):
+        reason = str(result.get("reason") or "")
+        if response.status_code == 403 and reason == "token_not_found_or_expired":
+            detail = "Import havolasi eskirgan yoki bekor qilingan. Botdan yangi import havolasini oling."
+        elif response.status_code == 403 and reason == "admin_not_authorized":
+            detail = "Ushbu havola superadmin akkauntiga tegishli emas."
+        elif response.status_code == 403:
+            detail = "Cloudflare import havolasini rad etdi. Botdan yangi havola oling."
+        elif response.status_code == 401:
+            detail = "Import havolasining token formati noto‘g‘ri."
+        else:
+            detail = "Cloudflare import xizmati javob bermadi (" + str(response.status_code) + ")."
+        raise HTTPException(status_code=response.status_code if response.status_code >= 400 else 502, detail=detail)
     return result
 
 async def read_state(token: str) -> dict[str, Any]:
@@ -677,8 +689,8 @@ async def ui_cancel(authorization: str | None = Header(default=None)):
 
 @app.exception_handler(Exception)
 async def generic_error_handler(request, exc):
-    if isinstance(exc, HTTPException):
-        return await __import__("fastapi").exception_handlers.http_exception_handler(request, exc)
-    log.error("Unhandled importer error: %s", type(exc).__name__)
     from fastapi.responses import JSONResponse
+    if isinstance(exc, HTTPException):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
+    log.exception("Unhandled importer error: %s", type(exc).__name__)
     return JSONResponse(status_code=500, content={"detail": "Import xizmatida ichki xato."})
