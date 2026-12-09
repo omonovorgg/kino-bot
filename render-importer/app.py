@@ -190,9 +190,16 @@ def parse_video(message) -> dict[str, Any] | None:
     total = int(part_match.group(2)) if part_match else None
     return {"id": int(message.id), "code": code, "title": title[:180], "part": part, "declared_total": total, "source_caption": text[:4000]}
 
-async def scan_source(client: TelegramClient) -> dict[str, Any]:
+async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     source = await channel_entity(client, SOURCE_CHAT_ID)
     target = await channel_entity(client, TARGET_CHAT_ID)
+    index = await bridge_request({"action": "archive_index"}, token)
+    archived_movies = {str(code) for code in index.get("movie_codes", [])}
+    archived_series_codes = {str(code) for code in index.get("series_codes", [])}
+    archived_parts: dict[str, set[int]] = {}
+    for row in index.get("series_episodes", []):
+        archived_parts.setdefault(str(row["code"]), set()).add(int(row["episode_no"]))
+
     items: list[dict[str, Any]] = []
     missing_code = 0
     scanned = 0
@@ -207,35 +214,59 @@ async def scan_source(client: TelegramClient) -> dict[str, Any]:
         items.append(parsed)
     if not items:
         raise HTTPException(status_code=400, detail="Manba kanalda kodli video topilmadi.")
-    code_counts: dict[str, int] = {}
-    for item in items:
-        code_counts[item["code"]] = code_counts.get(item["code"], 0) + 1
+
     groups: dict[str, list[dict[str, Any]]] = {}
     for item in items:
         groups.setdefault(item["code"], []).append(item)
+
+    # The target archive is also checked directly, in case a copied post has not
+    # yet been reflected in D1 by the bot webhook.
+    imported_ids: set[int] = set()
+    target_movies: set[str] = set()
+    target_series_parts: dict[str, set[int]] = {}
+    imported_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
+    async for message in client.iter_messages(target, limit=15000):
+        caption = getattr(message, "message", "") or ""
+        match = imported_re.search(caption)
+        if match:
+            imported_ids.add(int(match.group(1)))
+        code_match = CODE_RE.search(caption) or CODE_FALLBACK_RE.search(caption)
+        if code_match:
+            code = str(code_match.group(1))
+            part_match = PART_RE.search(caption)
+            if part_match:
+                target_series_parts.setdefault(code, set()).add(int(part_match.group(1)))
+            elif code not in archived_series_codes:
+                target_movies.add(code)
+
+    series_count = 0
+    already = 0
     for code, group in groups.items():
-        is_series = len(group) > 1
+        is_series = len(group) > 1 or code in archived_series_codes or code in target_series_parts
+        if is_series:
+            series_count += 1
         group_total = max(
-            [x["declared_total"] for x in group if x.get("declared_total")] or [len(group)]
+            [int(x["declared_total"]) for x in group if x.get("declared_total")]
+            or [len(group), max(archived_parts.get(code, {0})) if archived_parts.get(code) else 0]
         )
-        for index, item in enumerate(group, start=1):
+        for index_in_group, item in enumerate(group, start=1):
+            part = item.get("part") or (index_in_group if is_series else None)
             item["is_series"] = is_series
-            item["part"] = item.get("part") or (index if is_series else None)
+            item["part"] = part
             item["total"] = item.get("declared_total") or (group_total if is_series else None)
             item["done"] = False
             item["attempts"] = 0
-    # Destination history is inspected for source IDs already imported by an earlier run.
-    imported_ids: set[int] = set()
-    imported_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
-    async for message in client.iter_messages(target, limit=15000):
-        match = imported_re.search(getattr(message, "message", "") or "")
-        if match:
-            imported_ids.add(int(match.group(1)))
-    already = 0
-    for item in items:
-        if item["id"] in imported_ids:
-            item["done"] = True
-            already += 1
+
+            exists_by_code = (
+                part in archived_parts.get(code, set())
+                or part in target_series_parts.get(code, set())
+                if is_series
+                else code in archived_movies or code in target_movies
+            )
+            if item["id"] in imported_ids or exists_by_code:
+                item["done"] = True
+                already += 1
+
     return {
         "items": items,
         "scanned": scanned,
@@ -243,10 +274,11 @@ async def scan_source(client: TelegramClient) -> dict[str, Any]:
         "ready": len(items),
         "missing_code": missing_code,
         "already_imported": already,
-        "copied": already,
+        "copied": 0,
         "failed": 0,
         "groups": len(groups),
-        "series": sum(1 for value in groups.values() if len(value) > 1),
+        "series": series_count,
+        "remaining": sum(1 for item in items if not item["done"]),
     }
 
 def build_caption(item: dict[str, Any]) -> str:
@@ -299,7 +331,10 @@ async def start_import(client: TelegramClient, state: dict[str, Any], token: str
         "last_tick_at": None,
         "pause_until": 0,
         "scan_error": None,
+        "sync_run": int(state.get("sync_run") or 0) + 1,
     })
+    state.pop("job", None)
+    state.pop("summary", None)
     state["session"] = client.session.save()
     state["ui_token"] = token
     await write_state(state, token)
@@ -452,7 +487,7 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
         if state.get("status") == "scanning":
             try:
                 await check_admin_account(client)
-                scan = await scan_source(client)
+                scan = await scan_source(client, token)
                 state["job"] = scan
                 state["status"] = "importing"
                 state["scan_error"] = None
@@ -543,9 +578,11 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
                     "series": job["series"],
                 }
                 state["summary"] = summary
+                state["status"] = "ready"
+                state["ready_at"] = datetime.now(timezone.utc).isoformat()
+                state.pop("job", None)
                 await write_state(state, token)
-                await logout_and_clear(state, token)
-                return {"ok": True, "active": False, "status": "completed", **summary}
+                return {"ok": True, "active": False, "status": "ready", "sync_run": state.get("sync_run", 1), **summary}
             return {
                 "ok": True,
                 "active": True,
@@ -574,6 +611,22 @@ async def tick(x_import_bridge_key: str | None = Header(default=None)):
         finally:
             await client.disconnect()
 
+@app.post("/bridge/start-sync")
+async def start_sync(x_import_bridge_key: str | None = Header(default=None)):
+    token = require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state(token)
+        if not state.get("session") or not state.get("api_hash"):
+            raise HTTPException(status_code=409, detail="Telegram akkaunt sessiyasi yo‘q. Avval himoyalangan sahifadan bir marta ulang.")
+        if state.get("status") in ("scanning", "importing"):
+            raise HTTPException(status_code=409, detail="Sinxronlash allaqachon davom etmoqda.")
+        client = await make_client(state)
+        try:
+            result = await start_import(client, state, token)
+            return {"ok": True, **result, "sync_run": state.get("sync_run", 1)}
+        finally:
+            await client.disconnect()
+
 @app.post("/bridge/status")
 async def status(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
@@ -588,6 +641,8 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
         "total": job.get("ready", summary.get("total", 0)),
         "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
         "series": job.get("series", summary.get("series", 0)),
+        "sync_run": state.get("sync_run", 0),
+        "has_session": bool(state.get("session") and state.get("api_hash")),
     }
 
 @app.post("/bridge/cancel")
@@ -674,13 +729,15 @@ async def ui_status(authorization: str | None = Header(default=None)):
         "missing_code": job.get("missing_code", summary.get("missing_code", 0)),
         "series": job.get("series", summary.get("series", 0)),
         "error": state.get("scan_error"),
+        "sync_run": state.get("sync_run", 0),
+        "has_session": bool(state.get("session") and state.get("api_hash")),
     }
-    if state.get("status") in ("completed", "failed"):
-        try:
-            await bridge_request({"action": "revoke_token"}, token)
-        except Exception:
-            log.warning("Could not consume finished login link")
     return result
+
+@app.post("/ui/sync")
+async def ui_sync(authorization: str | None = Header(default=None)):
+    token = await _require_ui(authorization)
+    return await start_sync(token)
 
 @app.post("/ui/cancel")
 async def ui_cancel(authorization: str | None = Header(default=None)):
