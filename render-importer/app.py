@@ -343,6 +343,11 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     target = await channel_entity(client, TARGET_CHAT_ID)
     index = await bridge_request({"action": "archive_index"}, token)
     archived_movies = {str(code) for code in index.get("movie_codes", [])}
+    archived_movie_pairs = {
+        (str(row.get("code") or ""), normalize_title(str(row.get("title") or "")))
+        for row in index.get("movie_items", [])
+        if row.get("code") is not None and normalize_title(str(row.get("title") or ""))
+    }
     archived_episode_codes = {str(row["code"]) for row in index.get("series_episodes", [])}
 
     items: list[dict[str, Any]] = []
@@ -365,6 +370,7 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
     series_groups = build_series_groups(items)
     target_import_ids: set[int] = set()
     target_movie_codes: set[str] = set()
+    target_movie_pairs: set[tuple[str, str]] = set()
     target_episode_codes: set[str] = set()
     import_re = re.compile(r"(?im)^\s*import\s*post\s*id\s*:\s*(\d+)\s*$")
     async for message in client.iter_messages(target, limit=15000):
@@ -378,6 +384,11 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
                 target_episode_codes.add(str(code_match.group(1)))
             else:
                 target_movie_codes.add(str(code_match.group(1)))
+                title_match = TITLE_RE.search(caption)
+                if title_match:
+                    normalized = normalize_title(title_match.group(1))
+                    if normalized:
+                        target_movie_pairs.add((str(code_match.group(1)), normalized))
 
     already = 0
     for item in items:
@@ -387,7 +398,13 @@ async def scan_source(client: TelegramClient, token: str) -> dict[str, Any]:
             # a serial, so only the original source message ID is a safe skip key.
             exists = int(item["id"]) in target_import_ids
         else:
-            exists = code in archived_movies or code in target_movie_codes
+            title_key = normalize_title(str(item.get("title") or ""))
+            exists = (
+                (code, title_key) in archived_movie_pairs
+                or (code, title_key) in target_movie_pairs
+                or (code in archived_movies and not archived_movie_pairs)
+                or (code in target_movie_codes and not target_movie_pairs)
+            )
         if int(item["id"]) in target_import_ids or exists:
             item["done"] = True
             already += 1
