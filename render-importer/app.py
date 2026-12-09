@@ -902,6 +902,44 @@ async def repair_series_endpoint(x_import_bridge_key: str | None = Header(defaul
 
 
 
+@app.post("/bridge/inspect-target-messages")
+async def inspect_target_messages(payload: dict[str, Any], x_import_bridge_key: str | None = Header(default=None)):
+    token = require_bridge(x_import_bridge_key)
+    ids = [int(x) for x in (payload.get("message_ids") or [])[:10] if str(x).isdigit()]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Xabar ID ro'yxati bo'sh.")
+    async with lock:
+        state = await read_state(token)
+        if not state.get("session") or not state.get("api_hash"):
+            raise HTTPException(status_code=409, detail="Telegram akkaunt sessiyasi mavjud emas.")
+        client = await make_client(state)
+        try:
+            await check_admin_account(client)
+            target = await channel_entity(client, TARGET_CHAT_ID)
+            inspected = []
+            for message_id in ids:
+                messages = await client.get_messages(target, ids=message_id)
+                message = messages[0] if isinstance(messages, (list, tuple)) and messages else messages
+                if not message:
+                    inspected.append({"message_id": message_id, "found": False})
+                    continue
+                media = getattr(message, "media", None)
+                document = getattr(media, "document", None) if media else None
+                inspected.append({
+                    "message_id": int(getattr(message, "id", message_id)),
+                    "found": True,
+                    "caption": str(getattr(message, "message", "") or "")[:1000],
+                    "date": getattr(message, "date", None).isoformat() if getattr(message, "date", None) else None,
+                    "has_media": bool(media),
+                    "mime_type": getattr(document, "mime_type", None) if document else None,
+                    "grouped_id": int(getattr(message, "grouped_id", 0) or 0),
+                })
+            await bridge_request({"action": "store_inspection", "inspection": inspected}, token)
+            return {"ok": True, "messages": inspected}
+        finally:
+            await client.disconnect()
+
+
 @app.post("/bridge/status")
 async def status(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
