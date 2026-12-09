@@ -205,26 +205,13 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     candidates: list[list[dict[str, Any]]] = []
     for bucket in buckets.values():
         ordered = sorted(bucket, key=lambda x: int(x["id"]))
-        run: list[dict[str, Any]] = []
-        for item in ordered:
-            if run and int(item["id"]) - int(run[-1]["id"]) > 20:
-                if len(run) >= 3:
-                    candidates.append(run)
-                run = []
-            run.append(item)
-        if len(run) >= 3:
-            candidates.append(run)
-
         explicit = [x for x in ordered if source_part(x)[0] is not None]
-        run = []
-        for item in explicit:
-            if run and int(item["id"]) - int(run[-1]["id"]) > 20:
-                if len(run) >= 2:
-                    candidates.append(run)
-                run = []
-            run.append(item)
-        if len(run) >= 2:
-            candidates.append(run)
+        # Repeated exact normalized titles are one series across the whole
+        # source history; message gaps must not split a long-running serial.
+        if len(ordered) >= 3:
+            candidates.append(ordered)
+        elif len(ordered) >= 2 and len(explicit) == len(ordered):
+            candidates.append(ordered)
 
     candidates.sort(key=lambda group: int(group[0]["id"]))
     groups: list[dict[str, Any]] = []
@@ -248,14 +235,14 @@ def build_series_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             len(explicit_parts) == len(ordered)
             and len(set(explicit_parts)) == len(ordered)
         )
-        assigned: dict[int, int] = {}
         if unique_explicit:
             assigned = {source_id: int(part) for source_id, part in parsed.items()}
         else:
-            # Do not reuse item["part"]: it may have been inferred by an earlier
-            # partial run. Chronological source message order is the canonical fallback.
-            for position, item in enumerate(ordered, start=1):
-                assigned[int(item["id"])] = position
+            # Chronological source message order is the stable fallback.
+            assigned = {
+                int(item["id"]): position
+                for position, item in enumerate(ordered, start=1)
+            }
 
         total = max([
             len(ordered),
