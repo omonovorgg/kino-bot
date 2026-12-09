@@ -241,9 +241,13 @@ def build_caption(item: dict[str, Any]) -> str:
 
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
     account = await check_admin_account(client)
-    # Validate both channel memberships before queuing the background scan.
+    # Validate source membership and destination posting rights before queuing the scan.
     await channel_entity(client, SOURCE_CHAT_ID)
-    await channel_entity(client, TARGET_CHAT_ID)
+    target = await channel_entity(client, TARGET_CHAT_ID)
+    rights = getattr(target, "admin_rights", None)
+    can_post = bool(getattr(target, "creator", False) or getattr(rights, "post_messages", False))
+    if not can_post:
+        raise HTTPException(status_code=403, detail="@omono_v akkauntida KINO SERVER kanaliga post yuborish huquqi yo‘q. Avval ushbu akkauntga kanal administratori sifatida Post Messages ruxsatini bering.")
     state.update({
         "status": "scanning",
         "account": account,
