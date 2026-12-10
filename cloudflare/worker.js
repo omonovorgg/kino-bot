@@ -444,6 +444,7 @@ function importKb(){return {keyboard:[
  [{text:"⬅️ Admin panel"}]
 ],resize_keyboard:true,is_persistent:true};}
 
+function manualImportTypeKb(){return {inline_keyboard:[[{text:"🆓 Free",callback_data:"manual_import_type:0",style:"success"},{text:"⭐ Prime",callback_data:"manual_import_type:1",style:"primary"}]]};}
 function manualImportKb(count){
  return {keyboard:[
   [{text:"✅ Bazaga saqlash ("+Number(count||0)+")",style:"success"}],
@@ -493,7 +494,9 @@ async function saveManualImport(env,items,adminId,targetId){
  for(const [code,sourceRows] of groups){
   const rows=sourceRows.slice().sort((a,b)=>Number(a.source_message_id)-Number(b.source_message_id)),titleKey=normalizeSearchValue(rows[0].title);
   if(rows.some(x=>normalizeSearchValue(x.title)!==titleKey)){result.conflicts.push("#"+code+": bir xil kodli manba postlarida turli nomlar bor");continue;}
-  const primeOnly=rows.some(x=>Number(x.prime_only)===1)?1:0,isSeries=rows.length>1||rows.some(x=>x.series_code||Number(x.part)>0);
+  const primeValues=[...new Set(rows.map(x=>Number(x.prime_only)===1?1:0))];
+  if(primeValues.length!==1){result.conflicts.push("#"+code+": serial qismlarida Free/Prime tanlovi bir xil emas; guruh saqlanmadi");continue;}
+  const primeOnly=primeValues[0],isSeries=rows.length>1||rows.some(x=>x.series_code||Number(x.part)>0);
   if(!isSeries){
    const old=await db1(env,"SELECT * FROM movies WHERE code=?",[code]),oldSeries=await db1(env,"SELECT id,title FROM series WHERE code=?",[code]);
    if(old||oldSeries){if(old&&normalizeSearchValue(old.title)===titleKey&&String(old.storage_chat_id||"")===targetId&&Number(old.storage_message_id)>0)result.duplicates++;else result.conflicts.push("#"+code+": bu kod bazada band, mavjud kontent o‘zgartirilmadi");continue;}
@@ -504,7 +507,9 @@ async function saveManualImport(env,items,adminId,targetId){
    continue;
   }
   const oldMovie=await db1(env,"SELECT id,title FROM movies WHERE code=?",[code]);if(oldMovie){result.conflicts.push("#"+code+": serial kodi kino kodi bilan band; hech narsa o‘zgartirilmadi");continue;}
-  const oldSeries=await db1(env,"SELECT * FROM series WHERE code=?",[code]);if(oldSeries&&normalizeSearchValue(oldSeries.title)!==titleKey){result.conflicts.push("#"+code+": shu serial kodi boshqa nom bilan band; hech narsa o‘zgartirilmadi");continue;}
+  const oldSeries=await db1(env,"SELECT * FROM series WHERE code=?",[code]);
+  if(oldSeries&&normalizeSearchValue(oldSeries.title)!==titleKey){result.conflicts.push("#"+code+": shu serial kodi boshqa nom bilan band; hech narsa o‘zgartirilmadi");continue;}
+  if(oldSeries&&Number(oldSeries.prime_only||0)!==primeOnly){result.conflicts.push("#"+code+": mavjud serialning Free/Prime holati boshqacha; hech narsa o‘zgartirilmadi");continue;}
   const hasParts=rows.some(x=>Number(x.part)>0);
   if(hasParts&&rows.some(x=>!Number.isInteger(Number(x.part))||Number(x.part)<1)){result.conflicts.push("#"+code+": qism raqamlari to‘liq emas");continue;}
   const ordered=hasParts?rows.slice().sort((a,b)=>Number(a.part)-Number(b.part)):rows,partNumbers=hasParts?ordered.map(x=>Number(x.part)):ordered.map((x,i)=>i+1);
@@ -904,6 +909,7 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
   if(st.state==="manual_import_collect"){
    if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Bu import faqat super-admin uchun.");}
    const items=Array.isArray(d.items)?d.items:[];const sourceId=String(d.source_id||"-1003863001827");const targetId=String(d.target_id||d.server_id||"");
+   if(d.pending_item)return send(env,id,"⚠️ Avval oxirgi video uchun 🆓 Free yoki ⭐ Prime tanlang.",{reply_markup:manualImportKb(items.length)});
    if(t.startsWith("✅ Bazaga saqlash")){
     if(!items.length)return send(env,id,"Avval asl Server kanalidan video postlarini forward qiling.",{reply_markup:manualImportKb(0)});
     try{
@@ -917,10 +923,9 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
    const parsed=parseManualArchivePost(m,sourceId);
    if(parsed.error)return send(env,id,"❌ "+esc(parsed.error),{reply_markup:manualImportKb(items.length)});
    if(items.some(x=>Number(x.source_message_id)===Number(parsed.source_message_id)))return send(env,id,"⏭ Bu post oldin qabul qilingan. Yana boshqa post yuboring yoki saqlang.",{reply_markup:manualImportKb(items.length)});
-   items.push(parsed);
-   await stateSet(env,u.id,"manual_import_collect",{source_id:sourceId,target_id:targetId,items,started_at:d.started_at||now()});
    const partInfo=parsed.part?"\n🎞 Qism: "+parsed.part+(parsed.total?"/"+parsed.total:""):"";
-   return send(env,id,"✅ Qabul qilindi: <b>"+esc(parsed.title)+"</b>\n🔢 Kod: #"+esc(parsed.series_code||parsed.code)+partInfo+"\n\n📥 Jami qabul qilingan video: "+items.length+"\nYana server postlarini forward qiling yoki saqlash tugmasini bosing.",{reply_markup:manualImportKb(items.length)});
+   await stateSet(env,u.id,"manual_import_collect",{source_id:sourceId,target_id:targetId,items,pending_item:parsed,started_at:d.started_at||now()});
+   return send(env,id,"📥 <b>Video qabul qilindi</b>\n\n🎬 "+esc(parsed.title)+"\n🔢 Kod: #"+esc(parsed.series_code||parsed.code)+partInfo+"\n\nBu kontent qanday bo‘lsin?",{reply_markup:manualImportTypeKb()});
   }
   if(st.state==="broadcast_content"){if(!s)return send(env,id,"❌ Faqat superadmin broadcast yubora oladi.");if(!m.photo&&!t)return send(env,id,"❌ Faqat rasm + matn yoki oddiy matn yuboring.");await stateSet(env,u.id,"broadcast_confirm",{target:d.target||"all",source_chat_id:id,source_message_id:m.message_id});return send(env,id,"👁 Xabar preview yuqorida.\n\nYuborishni tasdiqlaysizmi?",{reply_markup:broadcastConfirmKb()});}
 
@@ -1153,7 +1158,20 @@ async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.i
  if(!(await isAdmin(env,u))&&!(await subscribed(env,u))){await cb(env,q.id,"Avval kanalga obuna bo'ling",true);return showSub(env,id);}
  if(d.startsWith("movie:")||d.startsWith("movie_result:")){const m=await db1(env,"SELECT * FROM movies WHERE id=?",[Number(d.split(":")[1])]);if(!m)return cb(env,q.id,"Kino topilmadi",true);if(m.prime_only&&!(await canUsePrime(env,u)))return cb(env,q.id,"Faqat Prime uchun",true);await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[m.id]);await cb(env,q.id,"");return deliver(env,id,m);}
  if(d.startsWith("list:")||d.startsWith("umovies:")){await cb(env,q.id,"");if(d==="list:none"||d==="umovies:noop")return;return listMovies(env,id,Number(d.split(":")[1]),q.message.message_id);}
- if(d.startsWith("newtype:")||d.startsWith("movie_type:")){
+ if(d.startsWith("manual_import_type:")){
+   const st=await stateGet(env,u.id);
+   if(!st||st.state!=="manual_import_collect"||!st.data||!st.data.pending_item||!s||u.id!==2109569429)return cb(env,q.id,"Avval Server videosini yuboring",true);
+   const item=st.data.pending_item;
+   item.prime_only=d.endsWith(":1")?1:0;
+   const items=Array.isArray(st.data.items)?st.data.items:[];
+   if(items.some(x=>Number(x.source_message_id)===Number(item.source_message_id)))return cb(env,q.id,"Bu post oldin qabul qilingan",true);
+   items.push(item);
+   await stateSet(env,u.id,"manual_import_collect",{source_id:st.data.source_id,target_id:st.data.target_id,items,pending_item:null,started_at:st.data.started_at||now()});
+   await cb(env,q.id,item.prime_only?"⭐ Prime tanlandi":"🆓 Free tanlandi");
+   const partInfo=item.part?" · "+item.part+(item.total?"/"+item.total:"")+"-qism":"";
+   return send(env,id,(item.prime_only?"⭐ Prime":"🆓 Free")+" sifatida belgilandi: <b>"+esc(item.title)+"</b>\n🔢 #"+esc(item.series_code||item.code)+partInfo+"\n\n📥 Tanlangan videolar: "+items.length+"\nYana Server postini forward qiling yoki saqlashni bosing.",{reply_markup:manualImportKb(items.length)});
+  }
+  if(d.startsWith("newtype:")||d.startsWith("movie_type:")){
    const st=await stateGet(env,u.id);
    if(!st||st.state!=="movie_add_type"||!(await isAdmin(env,u)))return cb(env,q.id,"Avval kino qo‘shishni boshlang",true);
    const x=st.data,p=d.endsWith(":1")?1:0;
