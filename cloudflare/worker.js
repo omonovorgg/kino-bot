@@ -777,7 +777,7 @@ async function handleChannelPost(env,m){
  const importIdMatch=caption.match(/import\s*post\s*id\s*[:：]\s*(\d+)/i);
  const media=m.video||(m.document&&/^video\//i.test(m.document.mime_type||"")?m.document:null);
  if(!media||!media.file_id||!codeMatch||!title)return;
- const code=String(codeMatch[1]),nowAt=now(),primeOnly=/faqat\\s*prime|prime\\s*only|only\\s*prime/i.test(caption)?1:0;
+ const code=String(codeMatch[1]),nowAt=now(),primeOnly=/faqat\s*prime|prime\s*only|only\s*prime/i.test(caption)?1:0;
  if(episodeMatch){
   const episodeNo=Number(episodeMatch[1]);if(!Number.isInteger(episodeNo)||episodeNo<1)return;
   const seriesCode=String(seriesCodeMatch?seriesCodeMatch[1]:code);
