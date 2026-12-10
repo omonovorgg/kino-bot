@@ -450,12 +450,10 @@ function manualImportKb(count){
   [{text:"❌ Bekor qilish",style:"danger"}]
  ],resize_keyboard:true,is_persistent:true};
 }
-function parseManualArchivePost(m,serverId){
- const origin=m.forward_origin&&m.forward_origin.type==="channel"
-  ?{chat:m.forward_origin.chat,message_id:m.forward_origin.message_id}
-  :m.forward_from_chat?{chat:m.forward_from_chat,message_id:m.forward_from_message_id}:null;
- if(!origin||!origin.chat||!origin.message_id)return {error:"Videoni KINO SERVER kanalidan oddiy forward qilib yuboring. Copy/paste yoki telefon xotirasidagi fayl qabul qilinmaydi."};
- if(String(origin.chat.id)!==String(serverId))return {error:"Bu post sozlangan KINO SERVER kanalidan emas. Faqat KINO SERVER postlarini forward qiling."};
+function parseManualArchivePost(m,sourceChannelId){
+ const origin=m.forward_origin&&m.forward_origin.type==="channel"?{chat:m.forward_origin.chat,message_id:m.forward_origin.message_id}:m.forward_from_chat?{chat:m.forward_from_chat,message_id:m.forward_from_message_id}:null;
+ if(!origin||!origin.chat||!origin.message_id)return {error:"Videoni asl Server kanalidan oddiy FORWARD qilib yuboring. Copy/paste yoki telefondan qayta yuklangan fayl qabul qilinmaydi."};
+ if(String(origin.chat.id)!==String(sourceChannelId))return {error:"Bu post asl Server kanalidan emas. Manba: -1003863001827. KINO SERVER esa alohida arxiv kanal."};
  const media=m.video||(m.document&&(/^video\//i.test(String(m.document.mime_type||""))||/\.(mp4|mkv|mov|webm|m4v)$/i.test(String(m.document.file_name||"")))?m.document:null);
  if(!media||!media.file_id)return {error:"Forward qilingan post ichida video topilmadi."};
  const caption=String(m.caption||m.text||"").replace(/<[^>]*>/g,"");
@@ -465,72 +463,77 @@ function parseManualArchivePost(m,serverId){
  const partMatch=caption.match(/(?:^|\n)\s*(?:[🎞️🔢]\s*)?(?:serial\s*)?qism(?:i)?\s*[:：-]\s*(\d{1,4})(?:\s*\/\s*(\d{1,4}))?\s*$/im);
  const fallbackCode=caption.match(/(?:^|\n)\s*(?:kod(?:i)?|code)\s*[:：-]\s*#?(\d{1,5})\s*$/im)||caption.match(/#(\d{1,5})(?:\/\d{1,4})?/);
  const code=String((kinoCodeMatch&&kinoCodeMatch[1])||(serialCodeMatch&&serialCodeMatch[1])||(fallbackCode&&fallbackCode[1])||"");
- if(!/^\d{1,5}$/.test(code))return {error:"Post caption ichida kino kodi topilmadi. KINO SERVER postida «Kino kodi: #123» bo‘lishi kerak."};
+ if(!/^\d{1,5}$/.test(code))return {error:"Manba post captionida «Kod: 1502» yoki «Kino kodi: #1502» ko‘rinishidagi kod topilmadi."};
  let title=String(titleMatch&&titleMatch[1]||"").trim();
- if(!title){
-  const first=caption.split(/\r?\n/).map(x=>x.trim()).find(x=>x&&!/^(?:kino\s*kodi|serial\s*kodi|serial\s*qism|qism|import\s*post\s*id|⭐\s*faqat\s*prime)/i.test(x));
-  title=String(first||"").replace(/^[🎬📺🎞️🍿\s]+/u,"").replace(/^kino\s*nomi\s*[:：]?\s*/i,"").trim();
- }
- title=title.slice(0,180);
- if(!title)return {error:"Kino nomini caption ichidan aniqlab bo‘lmadi."};
- const seriesCode=serialCodeMatch?String(serialCodeMatch[1]):(partMatch?code:null);
- const part=partMatch?Number(partMatch[1]):null;
- const total=partMatch&&partMatch[2]?Number(partMatch[2]):null;
- return {code,series_code:seriesCode,part,total,title,
-  prime_only:/faqat\s*prime|prime\s*only|only\s*prime/i.test(caption)?1:0,
-  file_id:String(media.file_id),server_chat_id:String(origin.chat.id),server_message_id:Number(origin.message_id)};
+ if(!title){const first=caption.split(/\r?\n/).map(x=>x.trim()).find(x=>x&&!/^(?:kino\s*kodi|serial\s*kodi|serial\s*qism|qism|import\s*post\s*id|id\s*[:：]|kod(?:i)?\s*[:：]|⭐\s*faqat\s*prime)/i.test(x));title=String(first||"").replace(/^[🎬📺🎞️🍿\s]+/u,"").replace(/^kino\s*nomi\s*[:：]?\s*/i,"").trim();}
+ title=title.slice(0,180);if(!title)return {error:"Kino nomini asl Server postidan aniqlab bo‘lmadi."};
+ const seriesCode=serialCodeMatch?String(serialCodeMatch[1]):(partMatch?code:null),part=partMatch?Number(partMatch[1]):null,total=partMatch&&partMatch[2]?Number(partMatch[2]):null;
+ return {code,series_code:seriesCode,part,total,title,prime_only:/faqat\s*prime|prime\s*only|only\s*prime/i.test(caption)?1:0,file_id:String(media.file_id),send_method:m.video?"sendVideo":"sendDocument",source_chat_id:String(origin.chat.id),source_message_id:Number(origin.message_id)};
 }
-async function saveManualImport(env,items,adminId){
- const groups=new Map();
- for(const item of items){const key=String(item.series_code||item.code);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);}
- const result={movies:0,series:0,episodes:0,duplicates:0,conflicts:[]};
+function manualArchiveCaption(item,code,seriesCode,part,total,primeOnly){
+ const rows=["Kino nomi: "+esc(item.title),"Kino kodi: #"+esc(code)];
+ if(seriesCode){rows.push("Serial kodi: #"+esc(seriesCode));rows.push("Serial qismi: "+Number(part)+"/"+Number(total));}
+ rows.push("Import post ID: "+Number(item.source_message_id));
+ rows.push(primeOnly?"⭐ Faqat Prime":"🆓 Oddiy");
+ return rows.join("\n");
+}
+async function uploadManualArchivePost(env,targetId,item,code,seriesCode,part,total,primeOnly){
+ const method=item.send_method==="sendDocument"?"sendDocument":"sendVideo",mediaKey=method==="sendDocument"?"document":"video";
+ const post=await api(env,method,{chat_id:targetId,[mediaKey]:item.file_id,caption:manualArchiveCaption(item,code,seriesCode,part,total,primeOnly),parse_mode:"HTML",...(method==="sendVideo"?{supports_streaming:true}:{})});
+ const media=post.video||post.document||null;
+ return {chat_id:String(targetId),message_id:Number(post.message_id),file_id:String(media&&media.file_id||item.file_id)};
+}
+async function saveManualImport(env,items,adminId,targetId){
+ targetId=String(targetId||"");if(!targetId)throw new Error("KINO SERVER arxiv kanali sozlanmagan.");
+ const me=await api(env,"getMe",{}),member=await api(env,"getChatMember",{chat_id:targetId,user_id:me.id});
+ if(member.status!=="administrator"&&member.status!=="creator")throw new Error("Bot KINO SERVER kanalida administrator emas.");
+ if(member.can_post_messages===false)throw new Error("Botda KINO SERVER kanaliga post yuborish huquqi yo‘q.");
+ const groups=new Map();for(const item of items){const key=String(item.series_code||item.code);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);}
+ const result={movies:0,series:0,episodes:0,duplicates:0,conflicts:[],target_channel:targetId};
  for(const [code,sourceRows] of groups){
-  const rows=sourceRows.slice().sort((a,b)=>Number(a.server_message_id)-Number(b.server_message_id));
-  const titleKey=normalizeSearchValue(rows[0].title);
-  if(rows.some(x=>normalizeSearchValue(x.title)!==titleKey)){result.conflicts.push("#"+code+": bir xil kodda turli nomlar bor");continue;}
-  const isSeries=rows.length>1||rows.some(x=>x.series_code||Number(x.part)>0);
+  const rows=sourceRows.slice().sort((a,b)=>Number(a.source_message_id)-Number(b.source_message_id)),titleKey=normalizeSearchValue(rows[0].title);
+  if(rows.some(x=>normalizeSearchValue(x.title)!==titleKey)){result.conflicts.push("#"+code+": bir xil kodli manba postlarida turli nomlar bor");continue;}
+  const primeOnly=rows.some(x=>Number(x.prime_only)===1)?1:0,isSeries=rows.length>1||rows.some(x=>x.series_code||Number(x.part)>0);
   if(!isSeries){
-   const existingMovie=await db1(env,"SELECT id FROM movies WHERE code=?",[code]);
-   const existingSeries=await db1(env,"SELECT id FROM series WHERE code=?",[code]);
-   if(existingMovie||existingSeries){result.duplicates++;continue;}
-   const item=rows[0];
-   const saved=await dbRun(env,"INSERT INTO movies(code,title,file_id,link_url,prime_only,views,added_by,created_at,storage_chat_id,storage_message_id) VALUES(?,?,?,NULL,?,0,?,?,?,?)",[code,item.title,item.file_id,item.prime_only?1:0,adminId,now(),item.server_chat_id,item.server_message_id]);
-   if(saved.meta&&saved.meta.changes===1)result.movies++;else result.duplicates++;
+   const old=await db1(env,"SELECT * FROM movies WHERE code=?",[code]),oldSeries=await db1(env,"SELECT id,title FROM series WHERE code=?",[code]);
+   if(old||oldSeries){if(old&&normalizeSearchValue(old.title)===titleKey&&String(old.storage_chat_id||"")===targetId&&Number(old.storage_message_id)>0)result.duplicates++;else result.conflicts.push("#"+code+": bu kod bazada band, mavjud kontent o‘zgartirilmadi");continue;}
+   const item=rows[0];let archived;
+   try{archived=await uploadManualArchivePost(env,targetId,item,code,null,null,null,primeOnly);}catch(e){result.conflicts.push("#"+code+": KINO SERVERga yuklanmadi — "+String(e.message||"Telegram xatosi").slice(0,120));continue;}
+   try{const saved=await dbRun(env,"INSERT INTO movies(code,title,file_id,link_url,prime_only,views,added_by,created_at,storage_chat_id,storage_message_id) VALUES(?,?,?,NULL,?,0,?,?,?,?) ON CONFLICT(code) DO UPDATE SET title=excluded.title,file_id=excluded.file_id,prime_only=excluded.prime_only,storage_chat_id=excluded.storage_chat_id,storage_message_id=excluded.storage_message_id",[code,item.title,archived.file_id,primeOnly,adminId,now(),archived.chat_id,archived.message_id]);if(saved.meta&&saved.meta.changes===1)result.movies++;}
+   catch(e){try{await api(env,"deleteMessage",{chat_id:archived.chat_id,message_id:archived.message_id});}catch(_){}result.conflicts.push("#"+code+": bazaga yozilmadi — "+String(e.message||"DB xatosi").slice(0,100));}
    continue;
   }
-  const existingMovie=await db1(env,"SELECT id,title FROM movies WHERE code=?",[code]);
-  if(existingMovie){result.conflicts.push("#"+code+": shu kod kino sifatida band — mavjud video o‘zgartirilmadi");continue;}
-  const existingSeries=await db1(env,"SELECT * FROM series WHERE code=?",[code]);
-  if(existingSeries&&normalizeSearchValue(existingSeries.title)!==titleKey){result.conflicts.push("#"+code+": mavjud serial nomi boshqa — baza o‘zgartirilmadi");continue;}
+  const oldMovie=await db1(env,"SELECT id,title FROM movies WHERE code=?",[code]);if(oldMovie){result.conflicts.push("#"+code+": serial kodi kino kodi bilan band; hech narsa o‘zgartirilmadi");continue;}
+  const oldSeries=await db1(env,"SELECT * FROM series WHERE code=?",[code]);if(oldSeries&&normalizeSearchValue(oldSeries.title)!==titleKey){result.conflicts.push("#"+code+": shu serial kodi boshqa nom bilan band; hech narsa o‘zgartirilmadi");continue;}
   const hasParts=rows.some(x=>Number(x.part)>0);
-  if(hasParts&&rows.some(x=>!Number.isInteger(Number(x.part))||Number(x.part)<1)){result.conflicts.push("#"+code+": qismlarning ayrimlarida qism tartibi yo‘q");continue;}
-  const ordered=hasParts?rows.slice().sort((a,b)=>Number(a.part)-Number(b.part)):rows;
-  const partNumbers=hasParts?ordered.map(x=>Number(x.part)):ordered.map((x,i)=>i+1);
-  if(new Set(partNumbers).size!==partNumbers.length){result.conflicts.push("#"+code+": bir xil qism raqami takrorlangan");continue;}
+  if(hasParts&&rows.some(x=>!Number.isInteger(Number(x.part))||Number(x.part)<1)){result.conflicts.push("#"+code+": qism raqamlari to‘liq emas");continue;}
+  const ordered=hasParts?rows.slice().sort((a,b)=>Number(a.part)-Number(b.part)):rows,partNumbers=hasParts?ordered.map(x=>Number(x.part)):ordered.map((x,i)=>i+1);
+  if(new Set(partNumbers).size!==partNumbers.length||partNumbers.some(x=>x<1)){result.conflicts.push("#"+code+": bir xil yoki noto‘g‘ri qism raqami takrorlangan");continue;}
   const total=Math.max(ordered.length,...ordered.map(x=>Number(x.total)||0),...partNumbers);
-  let serial=existingSeries,createdSeries=false;
-  if(!serial){
-   await dbRun(env,"INSERT INTO series(code,title,prime_only,created_at) VALUES(?,?,?,?)",[code,ordered[0].title,ordered.some(x=>x.prime_only)?1:0,now()]);
+  let serial=oldSeries,createdSeries=false;
+  if(serial){
+   let conflict=false;
+   for(let i=0;i<ordered.length;i++){const part=partNumbers[i],exists=await db1(env,"SELECT * FROM series_episodes WHERE series_id=? AND episode_no=?",[serial.id,part]);if(exists){const expected=part===1?code:code+"/"+(part-1);if(String(exists.code||"")===expected&&normalizeSearchValue(exists.title||serial.title)===titleKey&&String(exists.storage_chat_id||"")===targetId&&Number(exists.storage_message_id)>0)result.duplicates++;else{result.conflicts.push("#"+code+"/"+part+": qism bazada band yoki arxiv bilan mos emas");conflict=true;}}}
+   if(conflict)continue;
+  }else{
+   const created=await dbRun(env,"INSERT INTO series(code,title,prime_only,created_at) VALUES(?,?,?,?)",[code,ordered[0].title,primeOnly,now()]);
+   if(!created.meta||created.meta.changes!==1){result.conflicts.push("#"+code+": serial bazada yaratilmadi");continue;}
    serial=await db1(env,"SELECT * FROM series WHERE code=?",[code]);createdSeries=!!serial;
-  }else if(ordered.some(x=>x.prime_only)&&!serial.prime_only){await dbRun(env,"UPDATE series SET prime_only=1 WHERE id=?",[serial.id]);}
-  if(!serial){result.conflicts.push("#"+code+": serial yaratilmadi");continue;}
-  const statements=[];
-  for(let i=0;i<ordered.length;i++){
-   const item=ordered[i],part=partNumbers[i];
-   const exists=await db1(env,"SELECT id FROM series_episodes WHERE series_id=? AND episode_no=?",[serial.id,part]);
-   if(exists){result.duplicates++;continue;}
-   const displayCode=part===1?code:code+"/"+(part-1);
-   statements.push(env.DB.prepare("INSERT INTO series_episodes(series_id,episode_no,code,source_message_id,title,file_id,link_url,storage_chat_id,storage_message_id,views,created_at) VALUES(?,?,?,?,?,?,NULL,?,?,0,?)").bind(serial.id,part,displayCode,item.server_message_id,item.title,item.file_id,item.server_chat_id,item.server_message_id,now()));
   }
-  if(statements.length){
-   const writes=await env.DB.batch(statements);
-   const added=writes.reduce((sum,x)=>sum+(x.meta&&x.meta.changes===1?1:0),0);
-   result.episodes+=added;result.duplicates+=statements.length-added;
-   if(added)result.series++;
-  }else if(createdSeries){await dbRun(env,"DELETE FROM series WHERE id=? AND NOT EXISTS(SELECT 1 FROM series_episodes WHERE series_id=?)",[serial.id,serial.id]);}
+  if(!serial){result.conflicts.push("#"+code+": serial yozuvi topilmadi");continue;}
+  if(primeOnly&&!serial.prime_only)await dbRun(env,"UPDATE series SET prime_only=1 WHERE id=?",[serial.id]);
+  for(let i=0;i<ordered.length;i++){
+   const item=ordered[i],part=partNumbers[i],displayCode=part===1?code:code+"/"+(part-1),exists=await db1(env,"SELECT * FROM series_episodes WHERE series_id=? AND episode_no=?",[serial.id,part]);
+   if(exists){if(String(exists.code||"")===displayCode&&String(exists.storage_chat_id||"")===targetId&&Number(exists.storage_message_id)>0)continue;result.conflicts.push("#"+displayCode+": mavjud qism saqlab qolindi");continue;}
+   let archived;try{archived=await uploadManualArchivePost(env,targetId,item,displayCode,code,part,total,primeOnly);}catch(e){result.conflicts.push("#"+displayCode+": KINO SERVERga yuklanmadi — "+String(e.message||"Telegram xatosi").slice(0,120));continue;}
+   try{const saved=await dbRun(env,"INSERT INTO series_episodes(series_id,episode_no,code,source_message_id,title,file_id,link_url,storage_chat_id,storage_message_id,views,created_at) VALUES(?,?,?,?,?,?,NULL,?,?,0,?) ON CONFLICT(series_id,episode_no) DO UPDATE SET code=excluded.code,source_message_id=excluded.source_message_id,title=excluded.title,file_id=excluded.file_id,storage_chat_id=excluded.storage_chat_id,storage_message_id=excluded.storage_message_id",[serial.id,part,displayCode,item.source_message_id,item.title,archived.file_id,archived.chat_id,archived.message_id,now()]);if(saved.meta&&saved.meta.changes===1){result.episodes++;result.series=1;}}
+   catch(e){try{await api(env,"deleteMessage",{chat_id:archived.chat_id,message_id:archived.message_id});}catch(_){}result.conflicts.push("#"+displayCode+": bazaga yozishda xato — "+String(e.message||"DB xatosi").slice(0,100));}
+  }
+  if(createdSeries){const count=await db1(env,"SELECT COUNT(*) n FROM series_episodes WHERE series_id=?",[serial.id]);if(!count||Number(count.n)===0)await dbRun(env,"DELETE FROM series WHERE id=?",[serial.id]);}
  }
  return result;
 }
+
 
 function messageKb(superUser){const rows=[];if(superUser)rows.push([{text:"📨 Barchaga xabar",style:"danger"}]);rows.push([{text:superUser?"👤 Bitta userga xabar":"👤 Userga xabar",style:"primary"}],[{text:"⬅️ Admin panel"}]);return {keyboard:rows,resize_keyboard:true,is_persistent:true};}
 function movieKb(){return {keyboard:[
@@ -774,7 +777,7 @@ async function handleChannelPost(env,m){
  const importIdMatch=caption.match(/import\s*post\s*id\s*[:：]\s*(\d+)/i);
  const media=m.video||(m.document&&/^video\//i.test(m.document.mime_type||"")?m.document:null);
  if(!media||!media.file_id||!codeMatch||!title)return;
- const code=String(codeMatch[1]),nowAt=now();
+ const code=String(codeMatch[1]),nowAt=now(),primeOnly=/faqat\\s*prime|prime\\s*only|only\\s*prime/i.test(caption)?1:0;
  if(episodeMatch){
   const episodeNo=Number(episodeMatch[1]);if(!Number.isInteger(episodeNo)||episodeNo<1)return;
   const seriesCode=String(seriesCodeMatch?seriesCodeMatch[1]:code);
@@ -786,18 +789,19 @@ async function handleChannelPost(env,m){
     title=serial.title;
    }
   }else{
-   await dbRun(env,"INSERT INTO series(code,title,prime_only,created_at) VALUES(?,?,0,?)",[seriesCode,title,nowAt]);
+   await dbRun(env,"INSERT INTO series(code,title,prime_only,created_at) VALUES(?,?,?,?)",[seriesCode,title,primeOnly,nowAt]);
    serial=await db1(env,"SELECT * FROM series WHERE code=?",[seriesCode]);
   }
   if(!serial)return;
+  if(primeOnly&&!serial.prime_only)await dbRun(env,"UPDATE series SET prime_only=1 WHERE id=?",[serial.id]);
   const conflictingMovie=await db1(env,"SELECT id,title FROM movies WHERE code=?",[code]);
   if(conflictingMovie&&normalizeSearchValue(conflictingMovie.title)===normalizeSearchValue(title))await dbRun(env,"DELETE FROM movies WHERE id=?",[conflictingMovie.id]);
   await dbRun(env,"INSERT INTO series_episodes(series_id,episode_no,code,source_message_id,title,file_id,link_url,storage_chat_id,storage_message_id,views,created_at) VALUES(?,?,?,?,?,?,NULL,?,?,0,?) ON CONFLICT(series_id,episode_no) DO UPDATE SET code=excluded.code,source_message_id=COALESCE(excluded.source_message_id,series_episodes.source_message_id),title=excluded.title,file_id=excluded.file_id,storage_chat_id=excluded.storage_chat_id,storage_message_id=excluded.storage_message_id",[serial.id,episodeNo,code,importIdMatch?Number(importIdMatch[1]):null,title,media.file_id,String(serverId),m.message_id,nowAt]);
   console.log("Imported serial episode",seriesCode,episodeNo,"episode code",code,"message",m.message_id);return;
  }
  const existing=await db1(env,"SELECT id FROM movies WHERE code=?",[code]);
- if(existing)await dbRun(env,"UPDATE movies SET title=?,file_id=?,prime_only=0,views=0,storage_chat_id=?,storage_message_id=?,created_at=? WHERE code=?",[title,media.file_id,String(serverId),m.message_id,nowAt,code]);
- else await dbRun(env,"INSERT INTO movies(code,title,file_id,link_url,prime_only,views,added_by,created_at,storage_chat_id,storage_message_id) VALUES(?,?,?,NULL,0,0,NULL,?,?,?)",[code,title,media.file_id,nowAt,String(serverId),m.message_id]);
+ if(existing)await dbRun(env,"UPDATE movies SET title=?,file_id=?,prime_only=?,views=0,storage_chat_id=?,storage_message_id=?,created_at=? WHERE code=?",[title,media.file_id,primeOnly,String(serverId),m.message_id,nowAt,code]);
+ else await dbRun(env,"INSERT INTO movies(code,title,file_id,link_url,prime_only,views,added_by,created_at,storage_chat_id,storage_message_id) VALUES(?,?,?,NULL,?,0,NULL,?,?,?)",[code,title,media.file_id,primeOnly,nowAt,String(serverId),m.message_id]);
  console.log("Imported channel movie",code,title,"message",m.message_id);
 }
 function movieArchiveCaption(movie){return "🎬 <b>"+esc(String(movie.title||"").slice(0,350))+"</b>\n🔢 Kino kodi: <code>"+esc(movie.code)+"</code>\n"+(movie.prime_only?"⭐ Faqat Prime":"🆓 Oddiy kino");}
@@ -899,20 +903,20 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
  if(st){
   if(st.state==="manual_import_collect"){
    if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Bu import faqat super-admin uchun.");}
-   const items=Array.isArray(d.items)?d.items:[];
+   const items=Array.isArray(d.items)?d.items:[];const sourceId=String(d.source_id||"-1003863001827");const targetId=String(d.target_id||d.server_id||"");
    if(t.startsWith("✅ Bazaga saqlash")){
     if(!items.length)return send(env,id,"Avval KINO SERVER kanalidan video postlarini forward qiling.",{reply_markup:manualImportKb(0)});
     try{
-     const saved=await saveManualImport(env,items,u.id);
+     const saved=await saveManualImport(env,items,u.id,targetId);
      await stateSet(env,u.id,null);
      const notes=saved.conflicts.length?"\n⚠️ Tekshiruv talab qiladiganlar:\n"+saved.conflicts.slice(0,5).map(esc).join("\n"):"";
      return send(env,id,"✅ <b>KINO + IMPORT YAKUNLANDI</b>\n\n🎬 Yangi kinolar: "+saved.movies+"\n📺 Seriallar: "+saved.series+"\n🎞 Saqlangan qismlar: "+saved.episodes+"\n⏭ Takroriy postlar: "+saved.duplicates+notes,{reply_markup:importKb()});
     }catch(e){return send(env,id,"❌ Bazaga yozishda xato yuz berdi. Yuborgan postlaringiz saqlash oynasida qoldi; qayta urinishingiz mumkin.\n"+esc(e.message||"DB xatosi"),{reply_markup:manualImportKb(items.length)});}
    }
    if(items.length>=100)return send(env,id,"Bir importda 100 tagacha video qabul qilinadi. Hozir saqlash tugmasini bosing.",{reply_markup:manualImportKb(items.length)});
-   const parsed=parseManualArchivePost(m,d.server_id);
+   const parsed=parseManualArchivePost(m,sourceId);
    if(parsed.error)return send(env,id,"❌ "+esc(parsed.error),{reply_markup:manualImportKb(items.length)});
-   if(items.some(x=>Number(x.server_message_id)===Number(parsed.server_message_id)))return send(env,id,"⏭ Bu post oldin qabul qilingan. Yana boshqa post yuboring yoki saqlang.",{reply_markup:manualImportKb(items.length)});
+   if(items.some(x=>Number(x.source_message_id)===Number(parsed.source_message_id)))return send(env,id,"⏭ Bu post oldin qabul qilingan. Yana boshqa post yuboring yoki saqlang.",{reply_markup:manualImportKb(items.length)});
    items.push(parsed);
    await stateSet(env,u.id,"manual_import_collect",{server_id:d.server_id,items,started_at:d.started_at||now()});
    const partInfo=parsed.part?"\n🎞 Qism: "+parsed.part+(parsed.total?"/"+parsed.total:""):"";
@@ -1121,12 +1125,17 @@ if(t==="➕ Kanal qo'shish"&&await isAdmin(env,u)){await stateSet(env,u.id,"chan
  if(t==="🗑 Admin o'chirish"&&s){await stateSet(env,u.id,"admin_del",{});return send(env,id,"O'chiriladigan admin ID yoki @username yuboring.",{reply_markup:backKb()});}
  if(t==="📋 Adminlar"&&s){const a=await dbAll(env,"SELECT user_id,username FROM admins ORDER BY created_at");return send(env,id,a.map(x=>"@"+esc(x.username)+" — "+x.user_id).join("\n"));}
  if(t==="🎬 Kino +"&&s&&u.id===2109569429){
-  const serverId=await appSetting(env,"server_channel_id");
-  if(!serverId)return send(env,id,"❌ Avval 📢 Kanallar → 🗄 Kino serveri bo‘limida KINO SERVER kanalini ulang.",{reply_markup:importKb()});
-  await stateSet(env,u.id,"manual_import_collect",{server_id:String(serverId),items:[],started_at:now()});
-  return send(env,id,"🎬 <b>KINO + — serverdan avtomatik qo‘shish</b>\n\n1. KINO SERVER kanaliga kiring.\n2. Kerakli video post(lar)ni shu botga FORWARD qiling.\n3. Bot caption ichidan kino nomi va kodini o‘zi oladi.\n4. Bir xil kodli bir nechta post yuborilsa, bitta serialga birlashtiradi. Qism raqami captionda bo‘lsa, shunga qarab; bo‘lmasa, serverdagi post tartibiga qarab joylaydi.\n5. Tayyor bo‘lgach «Bazaga saqlash» tugmasini bosing.\n\n⚠️ Nomi/kodi yetishmagan yoki bir-biriga zid postlar bazaga ko‘r-ko‘rona yozilmaydi. 100 tagacha video yuborishingiz mumkin.",{reply_markup:manualImportKb(0)});
+  const targetId=await appSetting(env,"server_channel_id");
+  const sourceId=String(await appSetting(env,"import_source_channel_id")||"-1003863001827");
+  if(!targetId)return send(env,id,"❌ KINO SERVER arxiv kanali sozlanmagan.",{reply_markup:importKb()});
+  const me=await api(env,"getMe",{});
+  const member=await api(env,"getChatMember",{chat_id:targetId,user_id:me.id});
+  if(member.status!=="administrator"&&member.status!=="creator")return send(env,id,"❌ Bot KINO SERVER kanalida administrator emas.",{reply_markup:importKb()});
+  if(member.can_post_messages===false)return send(env,id,"❌ Botda KINO SERVERga post yuborish huquqi yo‘q.",{reply_markup:importKb()});
+  await stateSet(env,u.id,"manual_import_collect",{source_id:sourceId,target_id:String(targetId),items:[],started_at:now()});
+  return send(env,id,"🎬 <b>KINO + — Serverdan KINO SERVERga ko‘chirish</b>\n\n📥 Manba: <b>Server</b> (<code>"+esc(sourceId)+"</code>)\n📦 Maqsad: <b>KINO SERVER</b> (<code>"+esc(targetId)+"</code>)\n\n1. Server kanalidagi videoni shu botga FORWARD qiling.\n2. Bot nomi va asl kodini o‘qiydi.\n3. Bir xil serial kodi bo‘lgan qismlarni tartiblaydi.\n4. «Bazaga saqlash» bosilganda video avval KINO SERVERga yuklanadi.\n5. Bazaga esa KINO SERVERga yuklangan yangi post IDsi va aynan o‘sha caption kodi yoziladi.\n\n⚠️ Kod yoki nom bilan to‘qnashuv bo‘lsa, mavjud kontent o‘zgartirilmaydi. Bir importda 100 tagacha video yuborish mumkin.",{reply_markup:manualImportKb(0)});
  }
- if(t==="📥 Kino importi"&&s&&u.id===2109569429)return send(env,id,"📦 <b>IMPORT / SERVER BOSHQARUVI</b>"+String.fromCharCode(10,10)+"Import, yangi videolar sinxronlashi, serial bazasi va Telegram akkaunt sessiyasini shu bo‘limdan boshqaring.",{reply_markup:importKb()});
+if(t==="📥 Kino importi"&&s&&u.id===2109569429)return send(env,id,"📦 <b>IMPORT / SERVER BOSHQARUVI</b>"+String.fromCharCode(10,10)+"Import, yangi videolar sinxronlashi, serial bazasi va Telegram akkaunt sessiyasini shu bo‘limdan boshqaring.",{reply_markup:importKb()});
  if(t==="📨 Xabar yuborish"&&await isAdmin(env,u))return send(env,id,"📨 <b>Xabar yuborish</b>",{reply_markup:messageKb(s)});
  if(t==="🏷 Aksiya / Narxlar"&&s){const p=await prices(env),mode=(await appSetting(env,"movie_order_mode"))||"free",op=Number(await appSetting(env,"movie_order_price"))||0,rewardSetting=await appSetting(env,"referral_reward_uzs"),rw=rewardSetting===null?100:Math.max(0,Number(rewardSetting)||0);return send(env,id,await pricingText(env),{reply_markup:pricingSettingsKb(p,mode,op,rw)});}
  if(t==="📊 Statistika"&&await isAdmin(env,u)){const out=await buildStats(env,u,s);return send(env,id,out);}
