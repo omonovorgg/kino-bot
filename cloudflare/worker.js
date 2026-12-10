@@ -909,6 +909,7 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
   if(st.state==="manual_import_collect"){
    if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Bu import faqat super-admin uchun.");}
    const items=Array.isArray(d.items)?d.items:[];const sourceId=String(d.source_id||"-1003863001827");const targetId=String(d.target_id||d.server_id||"");
+    if(d.pending_item&&!t.startsWith("✅ Bazaga saqlash"))return send(env,id,"⚠️ Avval qabul qilingan video uchun 🆓 Free yoki ⭐ Prime tanlang.",{reply_markup:manualImportTypeKb()});
    if(d.pending_item)return send(env,id,"⚠️ Avval oxirgi video uchun 🆓 Free yoki ⭐ Prime tanlang.",{reply_markup:manualImportKb(items.length)});
    if(t.startsWith("✅ Bazaga saqlash")){
     if(!items.length)return send(env,id,"Avval asl Server kanalidan video postlarini forward qiling.",{reply_markup:manualImportKb(0)});
@@ -1162,8 +1163,12 @@ async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.i
    const st=await stateGet(env,u.id);
    if(!st||st.state!=="manual_import_collect"||!st.data||!st.data.pending_item||!s||u.id!==2109569429)return cb(env,q.id,"Avval Server videosini yuboring",true);
    const item=st.data.pending_item;
-   item.prime_only=d.endsWith(":1")?1:0;
    const items=Array.isArray(st.data.items)?st.data.items:[];
+   const chosenPrime=d.endsWith(":1")?1:0;
+   const groupCode=String(item.series_code||item.code);
+   const priorPart=items.find(x=>String(x.series_code||x.code)===groupCode);
+   if(priorPart&&Number(priorPart.prime_only||0)!==chosenPrime)return cb(env,q.id,"Bu serialning oldingi qismlari "+(Number(priorPart.prime_only)===1?"⭐ Prime":"🆓 Free")+" tanlangan. Barcha qismlar bir xil bo‘lishi kerak.",true);
+   item.prime_only=chosenPrime;
    if(items.some(x=>Number(x.source_message_id)===Number(item.source_message_id)))return cb(env,q.id,"Bu post oldin qabul qilingan",true);
    items.push(item);
    await stateSet(env,u.id,"manual_import_collect",{source_id:st.data.source_id,target_id:st.data.target_id,items,pending_item:null,started_at:st.data.started_at||now()});
