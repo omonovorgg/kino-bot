@@ -461,7 +461,7 @@ function parseManualArchivePost(m,sourceChannelId){
  const kinoCodeMatch=caption.match(/(?:^|\n)\s*(?:[🔢📌🎬]\s*)?kino\s*kodi\s*[:：-]\s*#?(\d{1,5})(?:\/\d{1,4})?\s*$/im);
  const serialCodeMatch=caption.match(/(?:^|\n)\s*(?:[📺🔢]\s*)?serial\s*kodi\s*[:：-]\s*#?(\d{1,5})\s*$/im);
  const partMatch=caption.match(/(?:^|\n)\s*(?:[🎞️🔢]\s*)?(?:serial\s*)?qism(?:i)?\s*[:：-]\s*(\d{1,4})(?:\s*\/\s*(\d{1,4}))?\s*$/im);
- const fallbackCode=caption.match(/(?:^|\n)\s*(?:kod(?:i)?|code)\s*[:：-]\s*#?(\d{1,5})\s*$/im)||caption.match(/#(\d{1,5})(?:\/\d{1,4})?/);
+ const fallbackCode=caption.match(/(?:^|\n)\s*(?:kod(?:i)?|code)\s*[:：-]\s*#?(\d{1,5})(?:\/\d{1,4})?\s*$/im)||caption.match(/#(\d{1,5})(?:\/\d{1,4})?/);
  const code=String((kinoCodeMatch&&kinoCodeMatch[1])||(serialCodeMatch&&serialCodeMatch[1])||(fallbackCode&&fallbackCode[1])||"");
  if(!/^\d{1,5}$/.test(code))return {error:"Manba post captionida «Kod: 1502» yoki «Kino kodi: #1502» ko‘rinishidagi kod topilmadi."};
  let title=String(titleMatch&&titleMatch[1]||"").trim();
