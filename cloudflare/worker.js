@@ -574,6 +574,27 @@ async function showMain(env,id){return send(env,id,"🎬 KinoCinema botiga xush 
 async function showSub(env,id){return send(env,id,"🔒 Avval majburiy kanalga obuna bo'ling.",{reply_markup:await subKb(env)});}
 async function showAdmin(env,id,s){return send(env,id,"👨‍💻 Admin panel",{reply_markup:adminKb(s)});}
 async function prices(env){return dbAll(env,"SELECT * FROM prime_prices ORDER BY CASE plan_key WHEN '7' THEN 1 WHEN '1oy' THEN 2 WHEN '3oy' THEN 3 WHEN 'lifetime' THEN 4 ELSE 5 END");}
+
+async function sendPrimeOffer(env,id,u,context){
+ const ps=await prices(env);
+ const locked=Number((await db1(env,"SELECT (SELECT COUNT(*) FROM movies WHERE prime_only=1)+(SELECT COUNT(*) FROM series WHERE prime_only=1) n")).n)||0;
+ const lines=[
+  "⭐ <b>Bu bo‘lim faqat Prime a’zolari uchun.</b>",
+  "",
+  context?esc(context):"⭐ belgili maxsus kinolar va seriallarni tomosha qilish uchun Prime obunasi kerak.",
+  "",
+  "💳 <b>Obuna nimaga sarflanadi?</b>",
+  "Videolarni topish va joylashga ketgan vaqt-mehnat, internet va server xarajatlariga yordam beradi. Har bir to‘lovning <b>30% hayriyaga</b> ajratiladi.",
+  "",
+  "🆓 Oddiy kinolar bepul qoladi.",
+  "",
+  "💎 <b>Tarifni tanlang:</b>"
+ ];
+ if(!locked)lines.splice(lines.length-2,2,"","⚠️ Hozircha Prime kontent mavjud emas. Yangi Prime kinolar qo‘shilgach obuna olish mumkin.");
+ const markup=locked?{reply_markup:{inline_keyboard:ps.map(p=>[{text:p.plan_name+" — "+num(p.price)+" so‘m",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ return send(env,id,lines.join("\n"),markup);
+}
+
 async function deliver(env,id,movie){if(movie.link_url)return send(env,id,"🎬 "+esc(movie.title)+"\n🔢 Kod: "+esc(movie.code)+"\n\n🔗 To'liq tomosha qilish uchun:\n"+esc(movie.link_url)+"\n\n🍿 Yoqimli tomosha!");if(movie.file_id)return api(env,"sendVideo",{chat_id:id,video:movie.file_id,caption:"🎬 "+esc(movie.title)+"\n🔢 Kod: "+esc(movie.code)+"\n\n🍿 Yoqimli tomosha!",parse_mode:"HTML"});return send(env,id,"❌ Kino uchun video yoki link saqlanmagan.");}
 function seriesPageKeyboard(seriesId,rows,page,pages,currentId){
  const episodeButtons=rows.map(ep=>({
@@ -699,7 +720,7 @@ async function movieSearch(env,id,u,text){
   if(code.includes("/")){
    const ep=await db1(env,"SELECT e.*,s.code AS series_code,s.title AS series_title,s.prime_only FROM series_episodes e JOIN series s ON s.id=e.series_id WHERE e.code=? AND (e.file_id IS NOT NULL OR e.link_url IS NOT NULL)",[code]);
    if(!ep)return send(env,id,"❌ #"+esc(code)+" kodi bo‘yicha qism topilmadi.");
-   if(ep.prime_only&&!(await canUsePrime(env,u)))return send(env,id,"⭐ Bu serial faqat Prime uchun.");
+   if(ep.prime_only&&!(await canUsePrime(env,u)))return sendPrimeOffer(env,id,u,"🔒 Bu serialning ushbu qismi Prime kontent.");
    await dbRun(env,"UPDATE series_episodes SET views=views+1 WHERE id=?",[ep.id]);
    return deliverEpisode(env,id,ep);
   }
@@ -712,7 +733,7 @@ async function movieSearch(env,id,u,text){
    ]]}});
   }
   if(serial){
-   if(serial.prime_only&&!(await canUsePrime(env,u)))return send(env,id,"⭐ Bu serial faqat Prime uchun.");
+   if(serial.prime_only&&!(await canUsePrime(env,u)))return sendPrimeOffer(env,id,u,"🔒 Bu serial Prime kontent.");
    const first=await db1(env,"SELECT e.*,s.code AS series_code,s.title AS series_title,s.prime_only FROM series_episodes e JOIN series s ON s.id=e.series_id WHERE e.series_id=? AND e.episode_no=1 AND (e.file_id IS NOT NULL OR e.link_url IS NOT NULL)",[serial.id]);
    if(first){
     await dbRun(env,"UPDATE series_episodes SET views=views+1 WHERE id=?",[first.id]);
@@ -721,7 +742,7 @@ async function movieSearch(env,id,u,text){
    return showSeries(env,id,serial,0,null);
   }
   if(!movie)return send(env,id,"❌ #"+esc(code)+" kodi bo‘yicha kino yoki serial qismi topilmadi.");
-  if(movie.prime_only&&!(await canUsePrime(env,u)))return send(env,id,"⭐ Bu kino faqat Prime uchun.");
+  if(movie.prime_only&&!(await canUsePrime(env,u)))return sendPrimeOffer(env,id,u,"🔒 Bu kino Prime kontent.");
   await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[movie.id]);
   return deliver(env,id,movie);
  }
@@ -734,7 +755,7 @@ async function movieSearch(env,id,u,text){
  if(!results.length)return send(env,id,"❌ '"+esc(raw)+"' bo‘yicha mos kino topilmadi."+nl+nl+"Nomning boshqa yozilishini yoki kodini sinab ko‘ring.");
  if(results.length===1&&results[0].score>=850){
   const r=results[0];
-  if(r.prime_only&&!(await canUsePrime(env,u)))return send(env,id,"⭐ Bu kontent faqat Prime uchun.");
+  if(r.prime_only&&!(await canUsePrime(env,u)))return sendPrimeOffer(env,id,u,"🔒 Bu kontent Prime a’zolari uchun.");
   if(r.kind==="series")return showSeries(env,id,r,0,null);
   const movie=await db1(env,"SELECT * FROM movies WHERE id=?",[r.id]);
   await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[r.id]);
@@ -748,7 +769,9 @@ async function movieSearch(env,id,u,text){
  const tail=scored.length>10?nl+nl+"Birinchi 10 ta mos natija ko‘rsatildi. Aniqroq nom kiritsangiz, natija torayadi.":"";
  return send(env,id,"🔎 '"+esc(raw)+"' bo‘yicha eng mos natijalar:"+tail,{reply_markup:{inline_keyboard:buttons}});
 }
-async function listMovies(env,id,page,editId){
+async function listMovies(env,id,page,editId,u){
+  if(u&&!(await canUsePrime(env,u)))return sendPrimeOffer(env,id,u,"📚 Kinolar va seriallar ro‘yxatini ko‘rish Prime obunachilari uchun.");
+
  const total=Number((await db1(env,"SELECT (SELECT COUNT(*) FROM movies)+(SELECT COUNT(*) FROM series) n")).n)||0;
  if(!total)return send(env,id,"📚 Hozircha kino va seriallar mavjud emas.");
  const pageSize=10,pages=Math.max(1,Math.ceil(total/pageSize));
@@ -1054,7 +1077,7 @@ if(st.state==="single_message_lookup"){
  const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:p.plan_name+" — "+num(p.price)+" so‘m",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join(nl),markup);
  }
-if(t==="📚 Kinolar ro'yxati")return listMovies(env,id,0);
+if(t==="📚 Kinolar ro'yxati")return listMovies(env,id,0,null,u);
  if(t==="📸 Instagramga qaytish")return send(env,id,"Instagram sahifamiz:",{reply_markup:{inline_keyboard:[[{text:"Instagram",url:"https://www.instagram.com/oemovie/"}]]}});
  if(t==="🎬 Kino buyurtma qilish"){await stateSet(env,u.id,"order",{});return send(env,id,"🎬 Qanday kino kerakligini yozing.",{reply_markup:backKb()});}
  if(t==="🤝 Reklama xizmati")return send(env,id,"🤝 Reklama & Bot olish\nAdmin: @omono_v");
@@ -1157,8 +1180,8 @@ if(t==="📥 Kino importi"&&s&&u.id===2109569429)return send(env,id,"📦 <b>IMP
 async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.id,d=q.data||"";await upsert(env,u);const s=await isSuper(u);
  if(d==="subcheck"||d==="subscription_check"){if(await subscribed(env,u)){await creditReferralReward(env,u.id);await stateSet(env,u.id,null);await cb(env,q.id,"Obuna tasdiqlandi",true);return showMain(env,id);}return cb(env,q.id,"Hali obuna bo'lmagansiz",true);}
  if(!(await isAdmin(env,u))&&!(await subscribed(env,u))){await cb(env,q.id,"Avval kanalga obuna bo'ling",true);return showSub(env,id);}
- if(d.startsWith("movie:")||d.startsWith("movie_result:")){const m=await db1(env,"SELECT * FROM movies WHERE id=?",[Number(d.split(":")[1])]);if(!m)return cb(env,q.id,"Kino topilmadi",true);if(m.prime_only&&!(await canUsePrime(env,u)))return cb(env,q.id,"Faqat Prime uchun",true);await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[m.id]);await cb(env,q.id,"");return deliver(env,id,m);}
- if(d.startsWith("list:")||d.startsWith("umovies:")){await cb(env,q.id,"");if(d==="list:none"||d==="umovies:noop")return;return listMovies(env,id,Number(d.split(":")[1]),q.message.message_id);}
+ if(d.startsWith("movie:")||d.startsWith("movie_result:")){const m=await db1(env,"SELECT * FROM movies WHERE id=?",[Number(d.split(":")[1])]);if(!m)return cb(env,q.id,"Kino topilmadi",true);if(m.prime_only&&!(await canUsePrime(env,u))){await cb(env,q.id,"");return sendPrimeOffer(env,id,u,"🔒 Bu kino Prime kontent.");}await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[m.id]);await cb(env,q.id,"");return deliver(env,id,m);}
+ if(d.startsWith("list:")||d.startsWith("umovies:")){await cb(env,q.id,"");if(d==="list:none"||d==="umovies:noop")return;return listMovies(env,id,Number(d.split(":")[1]),q.message.message_id,u);}
  if(d.startsWith("manual_import_type:")){
    const st=await stateGet(env,u.id);
    if(!st||st.state!=="manual_import_collect"||!st.data||!st.data.pending_item||!s||u.id!==2109569429)return cb(env,q.id,"Avval Server videosini yuboring",true);
@@ -1289,14 +1312,14 @@ if(d.startsWith("seriespage:")){
  const sid=Number(parts[1]),page=Number(parts[2]);
  const serial=await db1(env,"SELECT * FROM series WHERE id=?",[sid]);
  if(!serial)return cb(env,q.id,"Serial topilmadi",true);
- if(serial.prime_only&&!(await canUsePrime(env,u)))return cb(env,q.id,"Faqat Prime uchun",true);
+ if(serial.prime_only&&!(await canUsePrime(env,u))){await cb(env,q.id,"");return sendPrimeOffer(env,id,u,"🔒 Bu serial Prime kontent.");}
  await cb(env,q.id,"");
  return showSeries(env,id,serial,page,q.message);
 }
 if(d.startsWith("series_select:")){
  const sid=Number(d.split(":")[1]),serial=await db1(env,"SELECT * FROM series WHERE id=?",[sid]);
  if(!serial)return cb(env,q.id,"Serial topilmadi",true);
- if(serial.prime_only&&!(await canUsePrime(env,u)))return cb(env,q.id,"Faqat Prime uchun",true);
+ if(serial.prime_only&&!(await canUsePrime(env,u))){await cb(env,q.id,"");return sendPrimeOffer(env,id,u,"🔒 Bu serial Prime kontent.");}
  const first=await db1(env,"SELECT e.*,s.code AS series_code,s.title AS series_title,s.prime_only FROM series_episodes e JOIN series s ON s.id=e.series_id WHERE e.series_id=? AND e.episode_no=1 AND (e.file_id IS NOT NULL OR e.link_url IS NOT NULL)",[sid]);
  await cb(env,q.id,"");
  if(first){await dbRun(env,"UPDATE series_episodes SET views=views+1 WHERE id=?",[first.id]);return deliverEpisode(env,id,first);}
@@ -1305,7 +1328,7 @@ if(d.startsWith("series_select:")){
 if(d.startsWith("episode:")){
  const eid=Number(d.split(":")[1]),ep=await db1(env,"SELECT e.*,s.code AS series_code,s.title AS series_title,s.prime_only FROM series_episodes e JOIN series s ON s.id=e.series_id WHERE e.id=?",[eid]);
  if(!ep)return cb(env,q.id,"Serial qismi topilmadi",true);
- if(ep.prime_only&&!(await canUsePrime(env,u)))return cb(env,q.id,"Faqat Prime uchun",true);
+ if(ep.prime_only&&!(await canUsePrime(env,u))){await cb(env,q.id,"");return sendPrimeOffer(env,id,u,"🔒 Bu qism Prime kontent.");}
  await dbRun(env,"UPDATE series_episodes SET views=views+1 WHERE id=?",[eid]);
  await cb(env,q.id,"");return deliverEpisode(env,id,ep);
 }
