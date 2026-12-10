@@ -905,7 +905,7 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
    if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Bu import faqat super-admin uchun.");}
    const items=Array.isArray(d.items)?d.items:[];const sourceId=String(d.source_id||"-1003863001827");const targetId=String(d.target_id||d.server_id||"");
    if(t.startsWith("✅ Bazaga saqlash")){
-    if(!items.length)return send(env,id,"Avval KINO SERVER kanalidan video postlarini forward qiling.",{reply_markup:manualImportKb(0)});
+    if(!items.length)return send(env,id,"Avval asl Server kanalidan video postlarini forward qiling.",{reply_markup:manualImportKb(0)});
     try{
      const saved=await saveManualImport(env,items,u.id,targetId);
      await stateSet(env,u.id,null);
@@ -918,7 +918,7 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
    if(parsed.error)return send(env,id,"❌ "+esc(parsed.error),{reply_markup:manualImportKb(items.length)});
    if(items.some(x=>Number(x.source_message_id)===Number(parsed.source_message_id)))return send(env,id,"⏭ Bu post oldin qabul qilingan. Yana boshqa post yuboring yoki saqlang.",{reply_markup:manualImportKb(items.length)});
    items.push(parsed);
-   await stateSet(env,u.id,"manual_import_collect",{server_id:d.server_id,items,started_at:d.started_at||now()});
+   await stateSet(env,u.id,"manual_import_collect",{source_id:sourceId,target_id:targetId,items,started_at:d.started_at||now()});
    const partInfo=parsed.part?"\n🎞 Qism: "+parsed.part+(parsed.total?"/"+parsed.total:""):"";
    return send(env,id,"✅ Qabul qilindi: <b>"+esc(parsed.title)+"</b>\n🔢 Kod: #"+esc(parsed.series_code||parsed.code)+partInfo+"\n\n📥 Jami qabul qilingan video: "+items.length+"\nYana server postlarini forward qiling yoki saqlash tugmasini bosing.",{reply_markup:manualImportKb(items.length)});
   }
