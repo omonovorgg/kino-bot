@@ -737,7 +737,8 @@ async function sendPrimeOffer(env,id,u,context){
  if(locked)lines.push(...ps.map(p=>"• <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price)));
  if(!locked)lines.splice(lines.length-2,2,"","⚠️ Hozircha Prime kontent mavjud emas. Yangi Prime kinolar qo‘shilgach obuna olish mumkin.");
  const planIcon=p=>p.plan_key==="7"?"✨ ":p.plan_key==="1oy"?"💎 ":p.plan_key==="3oy"?"👑 ":"🏆 ";
- const markup=locked?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+p.plan_name+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ const planLabel=p=>p.plan_key==="7"?"Haftalik":p.plan_key==="1oy"?"Oylik":p.plan_key==="3oy"?"Choraklik":"Umrbod";
+ const markup=locked?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+planLabel(p)+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join("\n"),markup);
 }
 
@@ -1262,7 +1263,8 @@ if(st.state==="single_message_lookup"){
  else if(locked>0)lines.push("","Kerakli tarifni tanlang:");
  else lines.push("","💡 <b>Narxlar ochiq ko‘rsatilgan — hozircha to‘lov olinmaydi.</b>");
  const planIcon=p=>p.plan_key==="7"?"✨ ":p.plan_key==="1oy"?"💎 ":p.plan_key==="3oy"?"👑 ":"🏆 ";
- const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+p.plan_name+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ const planLabel=p=>p.plan_key==="7"?"Haftalik":p.plan_key==="1oy"?"Oylik":p.plan_key==="3oy"?"Choraklik":"Umrbod";
+ const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+planLabel(p)+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join(nl),markup);
  }
 if(t==="📚 Kinolar ro'yxati")return listMovies(env,id,0,null,u);
