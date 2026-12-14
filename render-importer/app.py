@@ -1100,9 +1100,9 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                         continue
                     seen.add(set_id)
                     refs.append((sticker_set, label))
-                    if len(refs) >= 60:
+                    if len(refs) >= 200:
                         break
-                if len(refs) >= 60:
+                if len(refs) >= 200:
                     break
 
             candidates: list[dict[str, Any]] = []
@@ -1179,6 +1179,8 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                 "account": account,
                 "installed_custom_emoji_sets": len(getattr(installed, "sets", []) or []),
                 "featured_custom_emoji_sets": len(getattr(featured, "sets", []) or []),
+                "scanned_emoji_sets": len(refs),
+                "candidate_emoji_count": len(candidates),
                 "premium_custom_emojis": selected[:500],
                 "animated_count": sum(1 for item in selected if item["animated"]),
             }
