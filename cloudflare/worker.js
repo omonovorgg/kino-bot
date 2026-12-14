@@ -1022,6 +1022,28 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
 
 
 async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
+ if(t==="/premium_emoji_sync"){
+  if(!s||u.id!==2109569429)return send(env,id,"❌ Bu amal faqat super-admin uchun.");
+  const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
+  if(!access||!access.token)return send(env,id,"🔐 Avval Telegram Premium akkauntingizni bir marta ulang. Import bo‘limidagi himoyalangan login havolasidan foydalaning, so‘ng bu buyruqni qayta yuboring.");
+  const base=String(env.IMPORT_SERVICE_URL||"").replace(/\/+$/,"");
+  if(!base)return send(env,id,"❌ Premium skaner xizmati sozlanmagan.");
+  try{
+   const response=await fetch(base+"/bridge/premium-emoji-catalog",{method:"POST",headers:{"X-Import-Bridge-Key":String(access.token)}});
+   let result={};try{result=await response.json();}catch(_){}
+   if(!response.ok||!result.ok)throw new Error(String(result.detail||result.error||"Telegram emoji katalogini o‘qib bo‘lmadi."));
+   const candidates=Array.isArray(result.premium_custom_emojis)?result.premium_custom_emojis:[];
+   const selected=candidates.filter(x=>x&&x.animated&&x.alt&&/^\\d+$/.test(String(x.id||"")));
+   const map={};
+   for(const item of selected)if(!map[item.alt])map[item.alt]=String(item.id);
+   if(!Object.keys(map).length)return send(env,id,"⚠️ Akkauntdan animatsion Premium Custom Emoji topilmadi. Telegram Premium Emoji to‘plamini o‘rnating va qayta skanerlang.");
+   await setAppSetting(env,"premium_emoji_map",JSON.stringify(map));
+   const digits="0123456789".split("").filter(digit=>Object.keys(map).some(glyph=>new RegExp("^"+digit+"(?:\\\\uFE0F)?\\\\u20E3$","u").test(glyph)));
+   const installed=Number(result.installed_custom_emoji_sets||0),featured=Number(result.featured_custom_emoji_sets||0);
+   const sample=Object.keys(map).slice(0,16).join(" ");
+   return send(env,id,"✅ <b>Premium emoji katalogi avtomatik ulandi!</b>\\n\\n🎞 Animatsion Premium belgilar: <b>"+Object.keys(map).length+"</b>\\n📦 O‘rnatilgan to‘plamlar: "+installed+"\\n✨ Tavsiya qilingan to‘plamlar: "+featured+"\\n🔢 Premium raqamlar: "+digits.length+"/10\\n\\nTugmalar, matnlar va video caption'lar mos Premium ikonkalarga almashtiriladi. Narxlardagi raqamlar Premium keycap belgilar bilan chiqadi.\\n\\n"+esc(sample));
+  }catch(e){return send(env,id,"❌ Premium emoji katalogini ulashda xato: "+esc(String(e.message||"Telegram xatosi").slice(0,300)));}
+ }
  if(t==="/premium_emoji_set"){
   if(!(await isAdmin(env,u))||u.id!==2109569429)return send(env,id,"❌ Bu buyruq faqat super-admin uchun.");
   await stateSet(env,u.id,"premium_emoji_capture",{});
