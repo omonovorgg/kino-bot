@@ -435,6 +435,20 @@ async function premiumEmojiHtml(env,value){
  const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))).sort((a,b)=>b[0].length-a[0].length);
  if(!entries.length)return text;
  const byGlyph=new Map(entries);
+ const letterIds=new Map();
+ for(const [glyph,id] of entries)if(/^[A-Za-z]$/.test(glyph))letterIds.set(glyph.toUpperCase(),String(id));
+ const headlinePhrases=["ADMIN PANEL","XUSH KELIBSIZ","XUSH KELDINGIZ","BOSH MENYU","ASOSIY MENYU","KINO QIDIRISH","KINOLAR RO‘YXATI","KINOLAR RO'YXATI","PRIME STATUS","PRIME OBUNA","TARIFLAR","TO‘LOV","TO'LOV","KINO BUYURTMA QILISH","KINO BOSHQARUVI","STATISTIKA","BALANS","KANALLAR","ADMINLAR","KINO IMPORTI","SERIAL BO‘LIMI","SERIAL BO'LIMI","YANGI KINOLAR","PREMIUM"];
+ const transformHeadlineLetters=segment=>{
+  if(!letterIds.size)return segment;
+  for(const phrase of headlinePhrases){
+   segment=segment.replace(new RegExp(phrase,"giu"),matched=>Array.from(matched).map(char=>{
+    if(!/[A-Za-z]/.test(char))return char;
+    const id=letterIds.get(char.toUpperCase());
+    return id?'<tg-emoji emoji-id="'+id+'">'+char.toUpperCase()+'</tg-emoji>':char;
+   }).join(""));
+  }
+  return segment;
+ };
  const fallbackGlyph=["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔"].find(glyph=>byGlyph.has(glyph));
  const fallbackTag=fallbackGlyph?'<tg-emoji emoji-id="'+String(byGlyph.get(fallbackGlyph))+'">'+fallbackGlyph+'</tg-emoji>':"";
  const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"],["💎","🏆"],["👑","🏆"],["📺","🎥"],["🔒","⭐️"],["🔓","✨"],["🤝","🎁"],["💳","🎟"],["💵","🎟"],["🧾","🎟"],["📦","🎬"],["📅","🎯"],["💰","🎟"],["💸","🎟"]];
@@ -450,6 +464,7 @@ async function premiumEmojiHtml(env,value){
   }
   return parts.join("");
  };
+ text=transformOutsideTags(text,transformHeadlineLetters);
  text=transformOutsideTags(text,segment=>{
   for(const [from,to] of aliases)if(byGlyph.has(to))segment=segment.split(from).join(to);
   return segment;
