@@ -1172,11 +1172,20 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                     item["alt"],
                 ),
             )
+            premium_map = {
+                str(item["alt"]): str(item["id"])
+                for item in selected
+                if item.get("animated") and item.get("alt") and str(item.get("id", "")).isdigit()
+            }
+            if not premium_map:
+                raise HTTPException(status_code=422, detail="Telegram akkauntingizdan animatsion Premium Custom Emoji topilmadi. Emoji to‘plamlarini o‘rnating va qayta urinib ko‘ring.")
             state["session"] = client.session.save()
             await write_state(state, token)
+            stored = await bridge_request({"action": "store_emoji_map", "emoji_map": premium_map}, token)
             return {
                 "ok": True,
                 "account": account,
+                "mapped_custom_emojis": int(stored.get("stored") or len(premium_map)),
                 "installed_custom_emoji_sets": len(getattr(installed, "sets", []) or []),
                 "featured_custom_emoji_sets": len(getattr(featured, "sets", []) or []),
                 "scanned_emoji_sets": len(refs),
@@ -1282,6 +1291,12 @@ async def ui_status(authorization: str | None = Header(default=None)):
 async def ui_sync(authorization: str | None = Header(default=None)):
     token = await _require_ui(authorization)
     return await start_sync(token)
+
+@app.post("/ui/premium-emoji-sync")
+async def ui_premium_emoji_sync(authorization: str | None = Header(default=None)):
+    token = await _require_ui(authorization)
+    return await premium_emoji_catalog(token)
+
 
 @app.post("/ui/cancel")
 async def ui_cancel(authorization: str | None = Header(default=None)):
