@@ -437,7 +437,7 @@ async function premiumEmojiHtml(env,value){
  const byGlyph=new Map(entries);
  const fallbackGlyph=["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔"].find(glyph=>byGlyph.has(glyph));
  const fallbackTag=fallbackGlyph?'<tg-emoji emoji-id="'+String(byGlyph.get(fallbackGlyph))+'">'+fallbackGlyph+'</tg-emoji>':"";
- const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"]];
+ const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"],["💎","🏆"],["👑","🏆"],["📺","🎥"],["🔒","⭐️"],["🔓","✨"],["🤝","🎁"],["💳","🎟"],["💵","🎟"],["🧾","🎟"],["📦","🎬"],["📅","🎯"],["💰","🎟"],["💸","🎟"]];
  const transformOutsideTags=(input,transform)=>{
   const parts=String(input).split(/(<[^>]+>)/g);let inCustom=false;
   for(let i=0;i<parts.length;i++){
@@ -1373,7 +1373,7 @@ if(st.state==="single_message_lookup"){
   "✨ <b>KINOCINEMA PRIME</b>",
   "<b>"+pm+" ta maxsus kino · "+sr+" ta serial.</b> Bitta obuna bilan Prime katalogiga kiring.",
   "",
-  "💎 <b>PRIME IMKONIYATLARI</b>",
+  "🎟 <b>PRIME IMKONIYATLARI</b>",
   "🎬 Maxsus kinolarni tomosha qilish",
   "📺 Seriallarning barcha qismlarini ochish",
   "🔓 Obuna davomida Prime kontentga kirish",
@@ -1382,7 +1382,7 @@ if(st.state==="single_message_lookup"){
  ];
  for(const p of ps){
   const perDay=Number(p.days)>0?Math.round(Number(p.price)/Number(p.days)):0;
-  let line="💎 <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price);
+  let line="🎟 <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price);
   if(p.plan_key==="lifetime")line+=" <i>(bir martalik)</i>";
   else if(perDay)line+=" <i>("+formatMoney(perDay)+"/kun)</i>";
   if(p.plan_key==="3oy"&&oneMonth&&threeMonths){
