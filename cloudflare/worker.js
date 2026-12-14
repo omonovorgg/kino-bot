@@ -413,33 +413,68 @@ async function nextMovieCode(env){
 }
 
 async function premiumEmojiHtml(env,value){
- let text=String(value==null?"":value);
- let raw=null;
- try{raw=await appSetting(env,"premium_emoji_map");}catch(_){return text;}
- if(!raw)return text;
- let map={};
- try{map=JSON.parse(raw)||{};}catch(_){return text;}
+ let text=String(value==null?"":value),map={};
+ try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return text;}
  const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))).sort((a,b)=>b[0].length-a[0].length);
+ const digits={};
  for(const [glyph,id] of entries){
-  const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
-  text=text.split(glyph).join(tag);
+  const match=glyph.match(/^([0-9])(?:\uFE0F)?\u20E3$/u);
+  if(match&&!digits[match[1]])digits[match[1]]={id:String(id),glyph};
  }
- return text;
+ const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?\u20E3$/u.test(glyph));
+ const parts=text.split(/(<[^>]+>)/g);
+ for(let i=0;i<parts.length;i+=2){
+  let segment=parts[i];
+  for(const [glyph,id] of regular){
+   const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
+   segment=segment.split(glyph).join(tag);
+  }
+  segment=segment.replace(/\d+/g,run=>{
+   if(![...run].every(d=>digits[d]))return run;
+   return [...run].map(d=>'<tg-emoji emoji-id="'+digits[d].id+'">'+digits[d].glyph+'</tg-emoji>').join("");
+  });
+  parts[i]=segment;
+ }
+ return parts.join("");
+}
+async function premiumEmojiMarkup(env,markup){
+ if(!markup||typeof markup!=="object")return markup;
+ let map={};
+ try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return markup;}
+ const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))&&!/^([0-9])(?:\uFE0F)?\u20E3$/u.test(glyph)).sort((a,b)=>b[0].length-a[0].length);
+ if(!entries.length)return markup;
+ const result=JSON.parse(JSON.stringify(markup));
+ const patch=button=>{
+  if(!button||typeof button!=="object"||typeof button.text!=="string")return;
+  for(const [glyph,id] of entries){
+   if(!button.text.startsWith(glyph))continue;
+   const label=button.text.slice(glyph.length).replace(/^\s+/,"");
+   if(!label)break;
+   button.icon_custom_emoji_id=String(id);
+   button.text=label;
+   break;
+  }
+ };
+ for(const key of ["inline_keyboard","keyboard"]){
+  if(Array.isArray(result[key]))for(const row of result[key])if(Array.isArray(row))for(const button of row)patch(button);
+ }
+ return result;
 }
 async function reactToIncomingMessage(env,m){
- if(!m||!m.chat||m.chat.type!=="private"||!m.message_id||!m.from||m.from.is_bot)return false;
- const customEntities=[...(Array.isArray(m.entities)?m.entities:[]),...(Array.isArray(m.caption_entities)?m.caption_entities:[])];
- const customEntity=customEntities.find(e=>e&&e.type==="custom_emoji"&&e.custom_emoji_id);
- const customStickerId=m.sticker&&m.sticker.custom_emoji_id?String(m.sticker.custom_emoji_id):null;
- const customId=customEntity?String(customEntity.custom_emoji_id):customStickerId;
- if(customId){
+ if(!m||!m.chat||m.chat.type==="channel"||!m.message_id||!m.from||m.from.is_bot)return false;
+ const customEntities=[...(Array.isArray(m.entities)?m.entities:[]),...(Array.isArray(m.caption_entities)?m.caption_entities:[])].filter(e=>e&&e.type==="custom_emoji"&&e.custom_emoji_id);
+ if(m.sticker&&m.sticker.custom_emoji_id)customEntities.push({custom_emoji_id:m.sticker.custom_emoji_id});
+ if(customEntities.length){
+  const chosen=customEntities[Math.floor(Math.random()*customEntities.length)];
   try{
-   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"custom_emoji",custom_emoji_id:customId}],is_big:true});
+   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"custom_emoji",custom_emoji_id:String(chosen.custom_emoji_id)}],is_big:true});
    return true;
   }catch(_){}
  }
+ const reactions=["❤️","👍","🎉","⚡","👏","😍","🤩","🥰","💯","🔥","👀","🫶"];
+ const emoji=reactions[Math.floor(Math.random()*reactions.length)];
  try{
-  await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"emoji",emoji:"🔥"}],is_big:true});
+  await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"emoji",emoji}],is_big:true});
   return true;
  }catch(_){return false;}
 }
@@ -471,6 +506,7 @@ async function api(env,m,p){
   if(typeof payload.text==="string")payload.text=await premiumEmojiHtml(env,payload.text);
   if(typeof payload.caption==="string")payload.caption=await premiumEmojiHtml(env,payload.caption);
  }
+ if(payload.reply_markup)payload.reply_markup=await premiumEmojiMarkup(env,payload.reply_markup);
  const r=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+m,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
  const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));return j.result;
 }
