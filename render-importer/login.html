@@ -43,19 +43,28 @@ const status=(s,good=false)=>{$("status").textContent=s;$("status").className="n
 async function request(path,body={}) {
  const res=await fetch(path,{method:"POST",headers:auth(),body:JSON.stringify(body),cache:"no-store",credentials:"omit"});
  const data=await res.json().catch(()=>({detail:"Server javobi o‘qilmadi."}));
- if(!res.ok)throw new Error(data.detail||"So‘rov bajarilmadi ("+res.status+")");
+ if(!res.ok){const error=new Error(data.detail||"So‘rov bajarilmadi ("+res.status+")");error.status=res.status;throw error;}
  return data;
 }
 function show(id){$(id).classList.remove("hidden");}
 function hide(id){$(id).classList.add("hidden");}
 async function syncPremiumEmoji(){
- status("Telegram akkaunt ulandi. Premium emoji to‘plamlari avtomatik tekshirilmoqda…");
+ status("Telegram akkaunt tekshirilmoqda. Animatsion Premium emoji to‘plamlari saralanmoqda…");
  try{
   const data=await request("/ui/premium-emoji-sync");
   const count=Number(data.mapped_custom_emojis||0);
-  status("✅ Premium dizayn ulandi: "+count+" ta animatsion belgi. Bot tugmalari, xabarlari va raqamlari avtomatik yangilandi.",true);
+  const letters=Number(data.letter_emoji_count||0),digits=Number(data.digit_emoji_count||0);
+  status("✅ Premium dizayn ulandi: "+count+" ta animatsion belgi. Harf belgilar: "+letters+"/26 · Raqam belgilar: "+digits+"/10. Tugmalar, sarlavhalar va narxlar yangilandi.",true);
  }catch(e){
-  status("⚠️ Akkaunt ulandi, ammo Premium emoji katalogini olishda muammo: "+e.message);
+  if(e.status===401||e.status===409){
+   try{await request("/ui/premium-emoji-reset");}catch(resetError){status("⚠️ Sessiyani yangilash kerak: "+resetError.message);return;}
+   active=false;clearInterval(pollTimer);hide("progress");show("login");
+   hide("apiHash");hide("saveHash");show("phoneStep");hide("codeStep");hide("passwordStep");
+   $("sendCode").disabled=false;
+   status("🔐 Eski sessiya Telegram tomonidan tasdiqlanmadi. Telefon raqamingizni qayta kiriting. Akkaunt haqiqatan tasdiqlanmaguncha muvaffaqiyatli ulandi deb ko‘rsatilmaydi.");
+  }else{
+   status("⚠️ Premium katalogini olishda xato: "+e.message);
+  }
  }
 }
 async function poll(){
