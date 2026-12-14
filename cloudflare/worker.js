@@ -512,14 +512,21 @@ async function reactToIncomingMessage(env,m){
  if(!m||!m.chat||m.chat.type==="channel"||!m.message_id||!m.from||m.from.is_bot)return false;
  const customEntities=[...(Array.isArray(m.entities)?m.entities:[]),...(Array.isArray(m.caption_entities)?m.caption_entities:[])].filter(e=>e&&e.type==="custom_emoji"&&e.custom_emoji_id);
  if(m.sticker&&m.sticker.custom_emoji_id)customEntities.push({custom_emoji_id:m.sticker.custom_emoji_id});
- if(customEntities.length){
-  const chosen=customEntities[Math.floor(Math.random()*customEntities.length)];
+ let customIds=customEntities.map(e=>String(e.custom_emoji_id)).filter(Boolean);
+ if(!customIds.length){
   try{
-   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"custom_emoji",custom_emoji_id:String(chosen.custom_emoji_id)}],is_big:true});
+   const map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};
+   customIds=Object.values(map).map(String).filter(id=>/^\d+$/.test(id));
+  }catch(_){}
+ }
+ if(customIds.length){
+  const customId=customIds[Math.floor(Math.random()*customIds.length)];
+  try{
+   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"custom_emoji",custom_emoji_id:customId}],is_big:true});
    return true;
   }catch(_){}
  }
- const reactions=["❤️","👍","🎉","⚡","👏","😍","🤩","🥰","💯","🔥","👀","🫶"];
+ const reactions=["❤️","👍","🎉","⚡","👏","😍","🤩","🥰","💯","🔥","👀","🫶","🙏","🥳"];
  const emoji=reactions[Math.floor(Math.random()*reactions.length)];
  try{
   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"emoji",emoji}],is_big:true});
