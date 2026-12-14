@@ -421,10 +421,10 @@ async function premiumEmojiHtml(env,value){
  const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))).sort((a,b)=>b[0].length-a[0].length);
  const digits={};
  for(const [glyph,id] of entries){
-  const match=glyph.match(/^([0-9])(?:\uFE0F)?\u20E3$/u);
+  const match=glyph.match(/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u);
   if(match&&!digits[match[1]])digits[match[1]]={id:String(id),glyph};
  }
- const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?\u20E3$/u.test(glyph));
+ const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph));
  const parts=text.split(/(<[^>]+>)/g);
  for(let i=0;i<parts.length;i+=2){
   let segment=parts[i];
@@ -432,10 +432,10 @@ async function premiumEmojiHtml(env,value){
    const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
    segment=segment.split(glyph).join(tag);
   }
-  segment=segment.replace(/\d+/g,run=>{
-   if(![...run].every(d=>digits[d]))return run;
-   return [...run].map(d=>'<tg-emoji emoji-id="'+digits[d].id+'">'+digits[d].glyph+'</tg-emoji>').join("");
-  });
+  segment=segment.replace(/\d+/g,run=>[...run].map(d=>{
+   const item=digits[d];
+   return item?'<tg-emoji emoji-id="'+item.id+'">'+item.glyph+'</tg-emoji>':d;
+  }).join(""));
   parts[i]=segment;
  }
  return parts.join("");
@@ -444,18 +444,61 @@ async function premiumEmojiMarkup(env,markup){
  if(!markup||typeof markup!=="object")return markup;
  let map={};
  try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return markup;}
- const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))&&!/^([0-9])(?:\uFE0F)?\u20E3$/u.test(glyph)).sort((a,b)=>b[0].length-a[0].length);
+ const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))&&!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph)).sort((a,b)=>b[0].length-a[0].length);
  if(!entries.length)return markup;
  const result=JSON.parse(JSON.stringify(markup));
+ const byGlyph=new Map(entries);
+ const choose=(options)=>{for(const glyph of options){if(byGlyph.has(glyph))return glyph;}return null;};
+ const semantic=(label)=>{
+  const t=String(label||"").toLowerCase();
+  const groups=[
+   [/kino qidir|qidirish|search/,["🔎","🔍","🎬","📽️"]],
+   [/kinolar ro.?yxati|katalog|catalog|ro.?yxat/,["📚","🎬","🎞️"]],
+   [/prime|obuna|tarif/,["⭐","💎","👑"]],
+   [/instagram|kamera/,["📸","📷"]],
+   [/buyurtma|order/,["🎬","🛒","🍿"]],
+   [/admin|boshqaruv/,["👨‍💻","🛠️","⚙️","👑"]],
+   [/statistika|statistic/,["📊","📈"]],
+   [/balance|balans/,["💰","💵"]],
+   [/kanal/,["📢","📡"]],
+   [/karta|card|to.?lov/,["💳","💰"]],
+   [/referral|taklif/,["🔗","🎁"]],
+   [/import|yuklash|download/,["📥","⬇️","📦"]],
+   [/server|arxiv/,["🗄️","💾"]],
+   [/serial|qism|episode/,["📺","▶️","🎞️"]],
+   [/qo.?shish|add/,["➕","✅"]],
+   [/tahrirlash|edit/,["✏️","📝"]],
+   [/o.?chirish|delete/,["🗑️","❌"]],
+   [/orqaga|oldingi|back/,["⬅️","↩️"]],
+   [/bekor|cancel/,["❌","🛑"]],
+   [/tasdiq|saqlash|save|done/,["✅","💾"]],
+   [/bepul|free/,["🆓","🎁"]],
+   [/pulli|paid/,["💳","💰"]],
+   [/keyingi|next/,["➡️","⏭️"]],
+   [/sahifa|page/,["📄","📃"]],
+   [/login|akkaunt|ulash/,["🔐","👤"]],
+   [/xush kelib|welcome/,["🎬","👋","✨"]]
+  ];
+  for(const [pattern,options] of groups)if(pattern.test(t)){const found=choose(options);if(found)return found;}
+  return null;
+ };
  const patch=button=>{
   if(!button||typeof button!=="object"||typeof button.text!=="string")return;
-  for(const [glyph,id] of entries){
-   if(!button.text.startsWith(glyph))continue;
-   const label=button.text.slice(glyph.length).replace(/^\s+/,"");
-   if(!label)break;
-   button.icon_custom_emoji_id=String(id);
-   button.text=label;
-   break;
+  const original=button.text;
+  let selected=entries.find(([glyph])=>original.startsWith(glyph));
+  if(selected){
+   button.icon_custom_emoji_id=String(selected[1]);
+   button.text=original.slice(selected[0].length).replace(/^\s+/,"");
+   return;
+  }
+  const hasLeadingEmoji=/^\p{Extended_Pictographic}/u.test(original);
+  const glyph=semantic(original);
+  if(glyph){
+   const id=byGlyph.get(glyph);
+   if(id){
+    button.icon_custom_emoji_id=String(id);
+    if(!hasLeadingEmoji)button.text=original;
+   }
   }
  };
  for(const key of ["inline_keyboard","keyboard"]){
@@ -1037,15 +1080,15 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim(
    let result={};try{result=await response.json();}catch(_){}
    if(!response.ok||!result.ok)throw new Error(String(result.detail||result.error||"Telegram emoji katalogini o‘qib bo‘lmadi."));
    const candidates=Array.isArray(result.premium_custom_emojis)?result.premium_custom_emojis:[];
-   const selected=candidates.filter(x=>x&&x.animated&&x.alt&&/^\\d+$/.test(String(x.id||"")));
+   const selected=candidates.filter(x=>x&&x.animated&&x.alt&&/^\d+$/.test(String(x.id||"")));
    const map={};
    for(const item of selected)if(!map[item.alt])map[item.alt]=String(item.id);
    if(!Object.keys(map).length)return send(env,id,"⚠️ Akkauntdan animatsion Premium Custom Emoji topilmadi. Telegram Premium Emoji to‘plamini o‘rnating va qayta skanerlang.");
    await setAppSetting(env,"premium_emoji_map",JSON.stringify(map));
-   const digits="0123456789".split("").filter(digit=>Object.keys(map).some(glyph=>new RegExp("^"+digit+"(?:\\\\uFE0F)?\\\\u20E3$","u").test(glyph)));
+   const digits="0123456789".split("").filter(digit=>Object.keys(map).some(glyph=>glyph===digit||glyph===digit+"\uFE0F\u20E3"||glyph===digit+"\u20E3"));
    const installed=Number(result.installed_custom_emoji_sets||0),featured=Number(result.featured_custom_emoji_sets||0);
    const sample=Object.keys(map).slice(0,16).join(" ");
-   return send(env,id,"✅ <b>Premium emoji katalogi avtomatik ulandi!</b>\\n\\n🎞 Animatsion Premium belgilar: <b>"+Object.keys(map).length+"</b>\\n📦 O‘rnatilgan to‘plamlar: "+installed+"\\n✨ Tavsiya qilingan to‘plamlar: "+featured+"\\n🔢 Premium raqamlar: "+digits.length+"/10\\n\\nTugmalar, matnlar va video caption'lar mos Premium ikonkalarga almashtiriladi. Narxlardagi raqamlar Premium keycap belgilar bilan chiqadi.\\n\\n"+esc(sample));
+   return send(env,id,"✅ <b>Premium emoji katalogi avtomatik ulandi!</b>\n\n🎞 Animatsion Premium belgilar: <b>"+Object.keys(map).length+"</b>\n📦 O‘rnatilgan to‘plamlar: "+installed+"\n✨ Tavsiya qilingan to‘plamlar: "+featured+"\n🔢 Premium raqamlar: "+digits.length+"/10\n\nTugmalar, matnlar va video caption'lar mos Premium ikonkalarga almashtiriladi. Narxlardagi raqamlar Premium raqam belgilar bilan chiqadi.\n\n"+esc(sample));
   }catch(e){return send(env,id,"❌ Premium emoji katalogini ulashda xato: "+esc(String(e.message||"Telegram xatosi").slice(0,300)));}
  }
  if(t==="/premium_emoji_set"){
