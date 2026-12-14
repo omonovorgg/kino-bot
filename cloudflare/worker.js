@@ -655,6 +655,25 @@ async function capturePremiumEmojiMap(env,m){
 function now(){return new Date().toISOString().slice(0,19).replace("T"," ");}
 function esc(x){return String(x==null?"":x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 function num(x){return Number(x||0).toLocaleString("en-US").replace(/,/g," ");}
+async function isReceiptBanned(env,userId){
+ return !!(await db1(env,"SELECT 1 ok FROM receipt_bans WHERE user_id=?",[userId]));
+}
+async function logChatMessage(env,chatId,messageId,source){
+ const cid=Number(chatId),mid=Number(messageId);
+ if(!Number.isSafeInteger(cid)||cid<=0||!Number.isSafeInteger(mid)||mid<=0)return;
+ try{await dbRun(env,"INSERT OR IGNORE INTO chat_message_log(chat_id,message_id,created_at,source) VALUES(?,?,?,?)",[cid,mid,now(),source||"bot"]);}catch(e){console.log("Receipt history log failed",String(e&&e.message||e));}
+}
+async function deleteReceiptHistory(env,userId){
+ const rows=await dbAll(env,"SELECT message_id FROM chat_message_log WHERE chat_id=? AND datetime(created_at)>=datetime('now','-48 hours') ORDER BY message_id DESC LIMIT 1000",[userId]);
+ let deleted=0,failed=0;
+ for(let i=0;i<rows.length;i+=20){
+  const batch=await Promise.allSettled(rows.slice(i,i+20).map(x=>api(env,"deleteMessage",{chat_id:userId,message_id:x.message_id})));
+  for(const result of batch)if(result.status==="fulfilled")deleted++;else failed++;
+ }
+ await dbRun(env,"DELETE FROM chat_message_log WHERE chat_id=?",[userId]);
+ await dbRun(env,"DELETE FROM fsm_states WHERE user_id=?",[userId]);
+ return {attempted:rows.length,deleted,failed};
+}
 async function api(env,m,p){
  const payload=Object.assign({},p||{});
  if(payload.parse_mode==="HTML"){
@@ -663,7 +682,12 @@ async function api(env,m,p){
  }
  if(payload.reply_markup)payload.reply_markup=await premiumEmojiMarkup(env,payload.reply_markup,payload.chat_id);
  const r=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+m,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
- const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));return j.result;
+ const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));
+ if(Number(payload.chat_id)>0&&["sendMessage","sendPhoto","sendVideo","sendDocument","sendAnimation","sendVoice","sendAudio","sendSticker"].includes(m)){
+  const sent=Array.isArray(j.result)?j.result:[j.result];
+  for(const item of sent)if(item&&item.message_id)await logChatMessage(env,payload.chat_id,item.message_id,"bot");
+ }
+ return j.result;
 }
 async function send(env,id,text,extra){try{return await api(env,"sendMessage",Object.assign({chat_id:id,text:text,parse_mode:"HTML",disable_web_page_preview:true},extra||{}));}catch(e){if(/bot was blocked|user is deactivated|chat not found|forbidden/i.test(String(e.message||e))){try{await dbRun(env,"UPDATE users SET blocked_at=? WHERE user_id=?",[now(),id]);}catch(_){}}throw e;}}
 async function cb(env,id,text,alert){try{return await api(env,"answerCallbackQuery",{callback_query_id:id,text:text||"",show_alert:!!alert});}catch(_){return null;}}
@@ -1180,7 +1204,7 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
 
 
 const LEGACY_PREMIUM_BUTTON_ALIASES={"SERIAL TARTIBI QAYTA HISOBLANDI":"🔁 SERIAL TARTIBI QAYTA HISOBLANDI","SERIAL BAZASI TUZATILDI":"✅ SERIAL BAZASI TUZATILDI","Serial bazasi tuzatilmoqda: ":"🧹 Serial bazasi tuzatilmoqda: ","Kino import davom etmoqda: ":"📥 Kino import davom etmoqda: ","Kino qidirish":"🔎 Kino qidirish","Prime status":"⭐ Prime status","Kinolar ro'yxati":"📚 Kinolar ro'yxati","Instagramga qaytish":"📸 Instagramga qaytish","Kino buyurtma qilish":"🎬 Kino buyurtma qilish","Statistika":"📊 Statistika","Karta sozlamalari":"💳 Karta sozlamalari","Mening referralim":"🔗 Mening referralim","Kino importi":"📥 Kino importi","Premium emoji ulash":"✨ Premium emoji ulash","Xabar yuborish":"📨 Xabar yuborish","Aksiya / Narxlar":"🏷 Aksiya / Narxlar","Texnik":"🛠 Texnik","Balance":"💰 Balance","Kino +":"🎬 Kino +","1500 kino import / akkaunt":"📥 1500 kino import / akkaunt","Yangi kinolarni serverga yuklash":"🔄 Yangi kinolarni serverga yuklash","Serial bazasini tuzatish va davom ettirish":"🧹 Serial bazasini tuzatish va davom ettirish","Telegram akkauntni uzish":"🔐 Telegram akkauntni uzish","Admin panel":"⬅️ Admin panel","Free":"🆓 Free","Prime":"⭐ Prime","Bazaga saqlash":"✅ Bazaga saqlash","Bekor qilish":"❌ Bekor qilish","Barchaga xabar":"📨 Barchaga xabar","Kino qo'shish":"➕ Kino qo'shish","Kino tahrirlash":"✏️ Kino tahrirlash","Kino o'chirish":"🗑 Kino o'chirish","Orqaga":"⬅️ Orqaga","Karta qo'shish":"➕ Karta qo'shish","Kartani almashtirish":"🔄 Kartani almashtirish","Hozirgi kartani ko'rish":"👀 Hozirgi kartani ko'rish","Kartani o'chirish":"🗑 Kartani o'chirish","O'tkazib yuborish":"⏭ O'tkazib yuborish","Kanal qo'shish":"➕ Kanal qo'shish","Kanal o'chirish":"🗑 Kanal o'chirish","Kino serveri":"🗄 Kino serveri","Server kanal qo'shish / almashtirish":"📦 Server kanal qo'shish / almashtirish","Server holati":"📄 Server holati","Eski kinolarni arxivlash":"📤 Eski kinolarni arxivlash","Kanallarga qaytish":"⬅️ Kanallarga qaytish","Kod":"✏️ Kod","Nomi":"📝 Nomi","Video":"🎬 Video","Link":"🔗 Link","Kino turi":"⭐ Kino turi","Barcha userlar":"👥 Barcha userlar","Faqat Prime":"⭐ Faqat Prime","Oddiy userlar":"🆓 Oddiy userlar","Yuborish":"✅ Yuborish","Obuna bo'ldim":"✅ Obuna bo'ldim","Oldingi":"⬅️ Oldingi","Sahifa":"📄 Sahifa","Serial: ":"📺 Serial: ","Film: ":"🎬 Film: ","Bepul":"🆓 Bepul","Pulli":"💳 Pulli","Buyurtma narxini o‘zgartirish":"💵 Buyurtma narxini o‘zgartirish","Referral mukofotini o‘zgartirish":"🎁 Referral mukofotini o‘zgartirish","Minimal yechish summasini o‘zgartirish":"💸 Minimal yechish summasini o‘zgartirish","Standart narxlarni tiklash":"↩️ Standart narxlarni tiklash","Tasdiqlash":"✅ Tasdiqlash","Rad etish":"❌ Rad etish","Oddiy":"🆓 Oddiy","O'chirish":"✅ O'chirish","Yo'q":"❌ Yo'q","CSV eksport":"📤 CSV eksport","Server kanalni uzish":"🗑 Server kanalni uzish","Premium akkauntni xavfsiz ulash":"🔐 Premium akkauntni xavfsiz ulash","Xavfsiz ulanish va import":"🔐 Xavfsiz ulanish va import","Admin qo'shish":"➕ Admin qo'shish","Admin o'chirish":"🗑 Admin o'chirish","Pul yechish":"💸 Pul yechish","Yangilash":"🔄 Yangilash","Linkni olib tashlash":"🗑 Linkni olib tashlash","Tahrirlash menyusi":"⬅️ Tahrirlash menyusi","Kino boshqaruvi":"🎬 Kino boshqaruvi","Kanallar":"📢 Kanallar","Adminlar":"👥 Adminlar"};
-async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").trim();if(!u)return;t=await normalizePremiumButtonCommand(env,t,id);await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
+async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").trim();if(!u)return;if(await isReceiptBanned(env,u.id))return;if(m.chat&&m.chat.type==="private")await logChatMessage(env,id,m.message_id,"user");t=await normalizePremiumButtonCommand(env,t,id);await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
  if(t==="/premium_emoji_sync"){
   if(!s||u.id!==2109569429)return send(env,id,"❌ Bu amal faqat super-admin uchun.");
   const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND purpose='emoji' AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
@@ -1308,7 +1332,14 @@ if(st.state==="single_message_lookup"){
    if(st.state==="movie_add_link"){let link=null;if(t!=="⏭ O'tkazib yuborish"){if(!/^https?:\/\/(t\.me|telegram\.me)\//i.test(t))return send(env,id,"❌ Telegram linkini yuboring yoki ⏭ O'tkazib yuborish tugmasini bosing.");link=t;}await stateSet(env,u.id,"movie_add_type",{code:d.code,title:d.title,file_id:d.file_id,link_url:link});return send(env,id,"🎬 Kino turini tanlang:",{reply_markup:{inline_keyboard:[[{text:"🆓 Oddiy",callback_data:"newtype:0",style:"success"},{text:"⭐ Prime",callback_data:"newtype:1",style:"primary"}]]}});}
    if(st.state==="card_number"){const n=t.replace(/\s/g,"");if(!/^\d{16}$/.test(n))return send(env,id,"❌ Karta raqami 16 xonali bo'lishi kerak.");await stateSet(env,u.id,"card_owner",{number:n});return send(env,id,"👤 Karta egasining ism-familiyasini yuboring.",{reply_markup:backKb()});}
   if(st.state==="card_owner"){if(t.length<2)return send(env,id,"❌ Ism-familiya juda qisqa.");await dbRun(env,"INSERT INTO cards(admin_id,card_number,card_owner,updated_at) VALUES(?,?,?,?) ON CONFLICT(admin_id) DO UPDATE SET card_number=excluded.card_number,card_owner=excluded.card_owner,updated_at=excluded.updated_at",[u.id,d.number,t,now()]);await stateSet(env,u.id,null);return send(env,id,"✅ Karta saqlandi.",{reply_markup:cardKb()});}
-  if(st.state==="payment"){if(!m.photo)return send(env,id,"📸 Screenshotni rasm qilib yuboring.");const photo=m.photo[m.photo.length-1].file_id;const r=await dbRun(env,"INSERT INTO payments(user_id,admin_id,plan,days,price,status,screenshot_file_id,created_at) VALUES(?,?,?,?,?,'pending',?,?)",[u.id,d.admin,d.plan,d.days,d.price,photo,now()]);await stateSet(env,u.id,null);try{await api(env,"sendPhoto",{chat_id:d.admin,photo:photo,caption:"🧾 Yangi PRIME to'lov\n\nUser: "+u.id+"\nPlan: "+esc(d.plan)+"\nNarx: "+num(d.price)+" so'm",parse_mode:"HTML",reply_markup:{inline_keyboard:[[{text:"✅",callback_data:"pay:ok:"+r.meta.last_row_id,style:"success"},{text:"❌",callback_data:"pay:no:"+r.meta.last_row_id,style:"danger"}]]}});}catch(_){}return send(env,id,"✅ Screenshot qabul qilindi. Admin tekshiradi.",{reply_markup:mainKb()});}
+  if(st.state==="payment"||st.state==="payment_receipt"){
+   if(!m.photo)return send(env,id,"📸 <b>To‘lov chekini rasm ko‘rinishida yuboring.</b>\n\n⚠️ Soxta yoki tahrirlangan chek yuborish taqiqlanadi. Fake chek admin tomonidan tasdiqlansa, birinchi safar ogohlantirish beriladi. Ikkinchi safar botdan butunlay bloklanasiz.",{reply_markup:backKb()});
+   const photo=m.photo[m.photo.length-1].file_id;
+   const r=await dbRun(env,"INSERT INTO payments(user_id,admin_id,plan,days,price,status,screenshot_file_id,created_at) VALUES(?,?,?,?,?,'pending',?,?)",[u.id,d.admin,d.plan,d.days,d.price,photo,now()]);
+   await stateSet(env,u.id,null);
+   try{await api(env,"sendPhoto",{chat_id:d.admin,photo:photo,caption:"🧾 <b>YANGI PRIME TO‘LOV</b>\n\n🆔 To‘lov: #"+r.meta.last_row_id+"\n👤 User: <code>"+u.id+"</code>\n📦 Tarif: "+esc(d.plan)+"\n💎 Narx: "+num(d.price)+" so‘m",parse_mode:"HTML",reply_markup:{inline_keyboard:[[{text:"✅ Tasdiqlash",callback_data:"pay:ok:"+r.meta.last_row_id,style:"success"},{text:"❌ Rad etish",callback_data:"pay:no:"+r.meta.last_row_id,style:"danger"}],[{text:"🚫 Fake chek",callback_data:"pay:fake:"+r.meta.last_row_id,style:"danger"}]]}});}catch(e){try{const sid=await superId(env);if(sid)await send(env,sid,"⚠️ PRIME cheki adminga yetkazilmadi. To‘lov #"+r.meta.last_row_id+" · User "+u.id);}catch(_){}}
+   return send(env,id,"✅ <b>Chekingiz qabul qilindi.</b>\n\nAdmin to‘lovni tekshiradi. Tasdiqlangach Prime obunangiz faollashadi.",{reply_markup:mainKb()});
+  }
   if(st.state==="edit_title"){if(!t)return send(env,id,"❌ Kino nomi bo'sh bo'lmasin.");await dbRun(env,"UPDATE movies SET title=? WHERE id=?",[t,d.mid]);const mv=await db1(env,"SELECT * FROM movies WHERE id=?",[d.mid]);try{await syncMovieArchiveCaption(env,mv);}catch(e){console.log("Archive caption update failed",e); }await stateSet(env,u.id,"edit_menu",{mid:d.mid});return send(env,id,"✅ Kino nomi o'zgartirildi.",{reply_markup:movieEditKb()});}
   if(st.state==="edit_code"){if(!/^\d{1,5}$/.test(t))return send(env,id,"❌ Kod 1–5 ta raqamdan iborat bo'lishi kerak.");if(await db1(env,"SELECT 1 ok FROM movies WHERE code=? AND id<>?",[t,d.mid])||await db1(env,"SELECT 1 ok FROM series WHERE code=?",[t]))return send(env,id,"❌ Kod kino yoki serialda band.");await dbRun(env,"UPDATE movies SET code=? WHERE id=?",[t,d.mid]);const mv=await db1(env,"SELECT * FROM movies WHERE id=?",[d.mid]);try{await syncMovieArchiveCaption(env,mv);}catch(e){console.log("Archive caption update failed",e); }await stateSet(env,u.id,"edit_menu",{mid:d.mid});return send(env,id,"✅ Kino kodi o'zgartirildi.",{reply_markup:movieEditKb()});}
   if(st.state==="edit_video"){if(!m.video)return send(env,id,"🎬 Iltimos, yangi videoni VIDEO ko'rinishida yuboring.");const before=await db1(env,"SELECT * FROM movies WHERE id=?",[d.mid]);await dbRun(env,"UPDATE movies SET file_id=? WHERE id=?",[m.video.file_id,d.mid]);const after=await db1(env,"SELECT * FROM movies WHERE id=?",[d.mid]);let archiveNote="";try{const archived=await archiveMovieFromMessage(env,after,id,m.message_id,true);archiveNote=archived?"\n📦 Server kanalida ham yangilandi.":"\n⚠️ Server kanaliga arxivlanmadi.";}catch(e){archiveNote="\n⚠️ Server arxivi yangilanmadi: "+esc(e.message||"xato");}await stateSet(env,u.id,"edit_menu",{mid:d.mid});return send(env,id,"✅ Kino videosi almashtirildi."+archiveNote,{reply_markup:movieEditKb()});}
@@ -1348,32 +1379,37 @@ if(st.state==="single_message_lookup"){
  const pm=Number((await db1(env,"SELECT COUNT(*) n FROM movies WHERE prime_only=1")).n)||0;
  const sr=Number((await db1(env,"SELECT COUNT(*) n FROM series WHERE prime_only=1")).n)||0,locked=pm+sr;
  const oneMonth=ps.find(x=>x.plan_key==="1oy"),threeMonths=ps.find(x=>x.plan_key==="3oy"),nl=String.fromCharCode(10);
- const lines=["⭐ <b>KINOCINEMA PRIME</b>","",
-  "🔓 <b>Nima beradi?</b>",
-  "• ⭐ belgili maxsus kinolarni tomosha qilish",
-  "• ⭐ belgili seriallarning barcha qismlariga kirish",
-  "• Obuna muddati davomida Prime kontentga kirish",
-   "⭐ Hozirgi katalogdagi barcha kinolar va seriallar Prime orqali ochiladi.",
-   "",
-   "💳 <b>Obuna puli nimani qo‘llab-quvvatlaydi?</b>",
-   "To‘lov videolarni topish va joylashga ketgan vaqt-mehnat, internet va server xarajatlarini qo‘llab-quvvatlaydi. Har bir to‘lovning 30% hayriyaga ajratiladi.",
-   "",
-  "💎 <b>Tariflar</b>"];
+ const lines=[
+  "✨ <b>KINOCINEMA PRIME</b>",
+  "<b>"+pm+" ta maxsus kino · "+sr+" ta serial.</b> Bitta obuna bilan Prime katalogiga kiring.",
+  "",
+  "💎 <b>PRIME IMKONIYATLARI</b>",
+  "🎬 Maxsus kinolarni tomosha qilish",
+  "📺 Seriallarning barcha qismlarini ochish",
+  "🔓 Obuna davomida Prime kontentga kirish",
+  "",
+  "💳 <b>TARIFLAR</b>"
+ ];
  for(const p of ps){
   const perDay=Number(p.days)>0?Math.round(Number(p.price)/Number(p.days)):0;
-  let line="• <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price)+(p.plan_key==="lifetime"?" (bir martalik to‘lov)":"");
-  if(perDay)line+=" (kuniga taxminan "+formatMoney(perDay)+")";
-  if(p.plan_key==="3oy"&&oneMonth&&threeMonths){const saving=Number(oneMonth.price)*3-Number(threeMonths.price);if(saving>0){const percent=Math.round(saving/(Number(oneMonth.price)*3)*1000)/10;line+=" · 3 oyda "+formatMoney(saving)+" ("+String(percent).replace(".",",")+"%) tejaladi";}}
+  let line="💎 <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price);
+  if(p.plan_key==="lifetime")line+=" <i>(bir martalik)</i>";
+  else if(perDay)line+=" <i>("+formatMoney(perDay)+"/kun)</i>";
+  if(p.plan_key==="3oy"&&oneMonth&&threeMonths){
+   const saving=Number(oneMonth.price)*3-Number(threeMonths.price);
+   if(saving>0){const percent=Math.round(saving/(Number(oneMonth.price)*3)*1000)/10;line+=" · <b>"+formatMoney(saving)+" tejaysiz</b>";}
+  }
   lines.push(line);
  }
- lines.push("","📦 <b>Hozirgi Prime katalogi:</b> "+pm+" ta kino · "+sr+" ta serial");
- if(locked===0)lines.push("","⚠️ Hozircha Prime belgisi qo‘yilgan yopiq kontent yo‘q. Shu sababli hozir obuna sotib olishni tavsiya qilmaymiz. Katalogga Prime kinolar qo‘shilgach, tariflar orqali obuna olish ochiladi.");
- if(active){const until=new Date(String(urow.prime_until).replace(" ","T")+"Z");lines.push("","✅ <b>Obunangiz faol</b>","📅 Tugash muddati: "+until.toLocaleString("uz-UZ",{timeZone:"Asia/Tashkent"}));}
- else if(locked>0)lines.push("","Kerakli tarifni tanlang:");
- else lines.push("","💡 <b>Narxlar ochiq ko‘rsatilgan — hozircha to‘lov olinmaydi.</b>");
+ lines.push("","🤝 Har bir to‘lovning 30% hayriyaga ajratiladi.");
+ if(active){
+  const until=new Date(String(urow.prime_until).replace(" ","T")+"Z");
+  lines.push("","✅ <b>OBUNANGIZ FAOL</b>","📅 Tugash sanasi: "+until.toLocaleString("uz-UZ",{timeZone:"Asia/Tashkent"}));
+ }else if(locked>0)lines.push("","👇 <b>Tarifni tanlang va Prime’ni hoziroq oching.</b>");
+ else lines.push("","⚠️ Hozircha yopiq Prime kontent mavjud emas. To‘lov qilish shart emas.");
  const planIcon=p=>p.plan_key==="7"?"✨ ":p.plan_key==="1oy"?"💎 ":p.plan_key==="3oy"?"👑 ":"🏆 ";
- const planLabel=p=>p.plan_key==="7"?"Haftalik":p.plan_key==="1oy"?"Oylik":p.plan_key==="3oy"?"Choraklik":"Umrbod";
- const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+planLabel(p)+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ const planLabel=p=>p.plan_key==="7"?"7 kun":p.plan_key==="1oy"?"1 oy":p.plan_key==="3oy"?"3 oy":"Umrbod";
+ const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+planLabel(p)+" · tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join(nl),markup);
  }
 if(t==="📚 Kinolar ro'yxati")return listMovies(env,id,0,null,u);
@@ -1484,7 +1520,7 @@ if(t==="📥 Kino importi"&&s&&u.id===2109569429)return send(env,id,"📦 <b>IMP
  if(/^\d{1,5}$/.test(t))return movieSearch(env,id,u,t);
  return send(env,id,"❌ Buyruq yoki kino topilmadi.",{reply_markup:mainKb()});
 }
-async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.id,d=q.data||"";await upsert(env,u);const s=await isSuper(u);
+async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.id,d=q.data||"";if(await isReceiptBanned(env,u.id))return cb(env,q.id,"Ushbu botdan foydalanish cheklangan.",true);await upsert(env,u);const s=await isSuper(u);
  if(d==="subcheck"||d==="subscription_check"){if(await subscribed(env,u)){await creditReferralReward(env,u.id);await stateSet(env,u.id,null);await cb(env,q.id,"Obuna tasdiqlandi",true);return showMain(env,id);}return cb(env,q.id,"Hali obuna bo'lmagansiz",true);}
  if(!(await isAdmin(env,u))&&!(await subscribed(env,u))){await cb(env,q.id,"Avval kanalga obuna bo'ling",true);return showSub(env,id);}
  if(d.startsWith("movie:")||d.startsWith("movie_result:")){const m=await db1(env,"SELECT * FROM movies WHERE id=?",[Number(d.split(":")[1])]);if(!m)return cb(env,q.id,"Kino topilmadi",true);if(m.prime_only&&!(await canUsePrime(env,u))){await cb(env,q.id,"");return sendPrimeOffer(env,id,u,"🔒 Bu kino Prime kontent.");}await dbRun(env,"UPDATE movies SET views=views+1 WHERE id=?",[m.id]);await cb(env,q.id,"");return deliver(env,id,m);}
@@ -1530,8 +1566,74 @@ async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.i
  if(d.startsWith("delmovie:")){if(!(await isAdmin(env,u)))return cb(env,q.id,"Admin huquqi kerak",true);const st=await stateGet(env,u.id);if(!st||st.state!=="delete_confirm")return cb(env,q.id,"So'rov eskirgan",true);if(d.endsWith(":no")){await stateSet(env,u.id,null);await cb(env,q.id,"Bekor qilindi");return send(env,id,"O'chirish bekor qilindi.",{reply_markup:movieKb()});}const mid=Number(d.split(":")[2]);if(mid!==Number(st.data.mid))return cb(env,q.id,"ID mos emas",true);await dbRun(env,"DELETE FROM movies WHERE id=?",[mid]);await stateSet(env,u.id,null);await cb(env,q.id,"O'chirildi");return send(env,id,"✅ Kino o'chirildi.",{reply_markup:movieKb()});}
  if(d.startsWith("movie_edit:")){if(!(await isAdmin(env,u)))return cb(env,q.id,"Admin huquqi kerak",true);const st=await stateGet(env,u.id);if(st&&st.state&&st.state.startsWith("edit_"))return cb(env,q.id,"Joriy tahrirlash jarayonini tugating",true);await stateSet(env,u.id,"edit_lookup",{});await cb(env,q.id,"Eski tahrirlash sessiyasi yangilandi");return send(env,id,"✏️ Eski tahrirlash sessiyasi Render xotirasidan ko'chmagan. Davom etish uchun 1–5 xonali kino kodini qayta yuboring.",{reply_markup:backKb()});}
  if(d.startsWith("editmenu:")){const st=await stateGet(env,u.id);if(!(await isAdmin(env,u)))return cb(env,q.id,"Admin huquqi kerak",true);if(!st||!["edit_menu","edit_link","edit_type"].includes(st.state))return cb(env,q.id,"Tahrirlash so'rovi eskirgan",true);const action=d.slice(9),mid=st.data.mid;if(action==="back"){if(st.state!=="edit_menu")return cb(env,q.id,"Joriy amalni tugating yoki bekor qiling",true);await stateSet(env,u.id,null);await cb(env,q.id,"");return send(env,id,"🎬 Kino boshqaruvi",{reply_markup:movieKb()});}if(action==="video"&&st.state==="edit_menu"){await stateSet(env,u.id,"edit_video",{mid});await cb(env,q.id,"");return send(env,id,"🎬 Yangi videoni VIDEO ko'rinishida yuboring.",{reply_markup:backKb()});}if(action==="link"&&st.state==="edit_menu"){await stateSet(env,u.id,"edit_link",{mid});await cb(env,q.id,"");return send(env,id,"🔗 Yangi Telegram linkini yuboring. Linkni olib tashlash yoki menyuga qaytish mumkin.",{reply_markup:{inline_keyboard:[[{text:"🗑 Linkni olib tashlash",callback_data:"editmenu:link_remove",style:"danger"}],[{text:"⬅️ Tahrirlash menyusi",callback_data:"editmenu:return_menu",style:"primary"}]]}});}if(action==="type"&&st.state==="edit_menu"){await stateSet(env,u.id,"edit_type",{mid});await cb(env,q.id,"");return send(env,id,"⭐ Kino turini tanlang:",{reply_markup:{inline_keyboard:[[{text:"🆓 Oddiy",callback_data:"editmenu:type:0",style:"success"},{text:"⭐ Faqat Prime",callback_data:"editmenu:type:1",style:"success"}],[{text:"⬅️ Tahrirlash menyusi",callback_data:"editmenu:return_menu",style:"primary"}]]}});}if(action==="return_menu"&&(st.state==="edit_link"||st.state==="edit_type")){await stateSet(env,u.id,"edit_menu",{mid});await cb(env,q.id,"");return send(env,id,"✏️ Qaysi qismini o'zgartirasiz?",{reply_markup:movieEditKb()});}if(action==="link_remove"&&st.state==="edit_link"){await dbRun(env,"UPDATE movies SET link_url=NULL WHERE id=?",[mid]);await stateSet(env,u.id,"edit_menu",{mid});await cb(env,q.id,"Link olib tashlandi");return send(env,id,"✅ Link olib tashlandi.",{reply_markup:movieEditKb()});}if(action==="type:0"||action==="type:1"){if(st.state!=="edit_type")return cb(env,q.id,"Avval kino turi menyusini oching",true);await dbRun(env,"UPDATE movies SET prime_only=? WHERE id=?",[action.endsWith(":1")?1:0,mid]);await stateSet(env,u.id,"edit_menu",{mid});await cb(env,q.id,"Kino turi yangilandi");return send(env,id,"✅ Kino turi o'zgartirildi.",{reply_markup:movieEditKb()});}if(action==="title"||action==="code"){if(st.state!=="edit_menu")return cb(env,q.id,"Avval tahrirlash menyusiga qayting",true);await stateSet(env,u.id,action==="title"?"edit_title":"edit_code",{mid});await cb(env,q.id,"");return send(env,id,action==="title"?"📝 Yangi kino nomini yuboring.":"✏️ Yangi 1–5 xonali kodni yuboring.",{reply_markup:backKb()});}return cb(env,q.id,"Noma'lum amal",true);}
- if(d.startsWith("prime:")){const locked=Number((await db1(env,"SELECT (SELECT COUNT(*) FROM movies WHERE prime_only=1)+(SELECT COUNT(*) FROM series WHERE prime_only=1) n")).n)||0;if(!locked)return cb(env,q.id,"Hozir Prime katalogida yopiq kontent yo‘q. Hozircha to‘lov qilmang.",true);const p=await db1(env,"SELECT * FROM prime_prices WHERE plan_key=?",[d.split(":")[1]]);if(!p)return cb(env,q.id,"Tarif topilmadi",true);const aid=(await refAdmin(env,u.id))||(await superId(env));if(!aid)return cb(env,q.id,"Mas'ul admin yo'q",true);const card=await db1(env,"SELECT * FROM cards WHERE admin_id=?",[aid]);if(!card)return cb(env,q.id,"Admin kartasi sozlanmagan",true);await stateSet(env,u.id,"payment",{admin:aid,plan:p.plan_name,days:p.days,price:p.price});await cb(env,q.id,"");return send(env,id,"💳 Karta: "+esc(card.card_number)+"\n👤 "+esc(card.card_owner)+"\n💰 "+num(p.price)+" so'm\n\nTo'lov screenshotini rasm qilib yuboring.",{reply_markup:backKb()});}
- if(d.startsWith("pay:")){const bits=d.split(":"),pid=Number(bits[2]),payAction=bits[1]==="approve"?"ok":bits[1]==="reject"?"no":bits[1],p=await db1(env,"SELECT * FROM payments WHERE id=?",[pid]);if(!p)return cb(env,q.id,"To'lov topilmadi",true);if(p.admin_id!==u.id&&!s)return cb(env,q.id,"Ruxsat yo'q",true);if(p.status!=="pending")return cb(env,q.id,"Allaqachon ko'rilgan",true);if(payAction==="ok"){const usr=await db1(env,"SELECT prime_until FROM users WHERE user_id=?",[p.user_id]);let until;if(!p.days)until="9999-12-31 23:59:59";else{let dt=new Date();if(usr&&usr.prime_until){const old=new Date(String(usr.prime_until).replace(" ","T")+"Z");if(old>dt)dt=old;}dt.setUTCDate(dt.getUTCDate()+p.days);until=dt.toISOString().slice(0,19).replace("T"," ");}const up=await dbRun(env,"UPDATE payments SET status='approved',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);if(up.meta.changes!==1)return cb(env,q.id,"Allaqachon ko'rilgan",true);await dbRun(env,"UPDATE users SET prime_until=? WHERE user_id=?",[until,p.user_id]);await cb(env,q.id,"Tasdiqlandi");try{await send(env,p.user_id,"✅ To'lov tasdiqlandi!\n⭐ Prime: "+esc(p.plan)+"\n📅 "+until);}catch(_){}return;}if(payAction==="no"){await dbRun(env,"UPDATE payments SET status='rejected',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);await cb(env,q.id,"Rad etildi");try{await send(env,p.user_id,"❌ To'lov rad etildi.");}catch(_){}return;}}
+ if(d==="prime_paid"){
+  const st=await stateGet(env,u.id);
+  if(!st||st.state!=="payment")return cb(env,q.id,"Avval tarifni tanlang.",true);
+  await stateSet(env,u.id,"payment_receipt",st.data);
+  await cb(env,q.id,"Chek yuborish oynasi ochildi");
+  return send(env,id,"📸 <b>TO‘LOV CHEKINI YUBORING</b>\n\nBank ilovasidan olingan asl chekni rasm ko‘rinishida yuboring.\n\n⚠️ <b>Soxta, montaj qilingan yoki boshqa to‘lovga tegishli chek yubormang.</b> Fake chek admin tomonidan tasdiqlansa, birinchi safar ogohlantirish beriladi. Ikkinchi safar botdan bloklanasiz.",{reply_markup:backKb()});
+ }
+ if(d==="prime_cancel"){
+  await stateSet(env,u.id,null);await cb(env,q.id,"Bekor qilindi");
+  return send(env,id,"⭐ Prime tariflari bekor qilindi. Kerak bo‘lsa, Prime status bo‘limidan qayta tanlang.",{reply_markup:mainKb()});
+ }
+ if(d.startsWith("prime:")){
+  const locked=Number((await db1(env,"SELECT (SELECT COUNT(*) FROM movies WHERE prime_only=1)+(SELECT COUNT(*) FROM series WHERE prime_only=1) n")).n)||0;
+  if(!locked)return cb(env,q.id,"Hozir Prime katalogida yopiq kontent yo‘q. Hozircha to‘lov qilmang.",true);
+  const p=await db1(env,"SELECT * FROM prime_prices WHERE plan_key=?",[d.split(":")[1]]);
+  if(!p)return cb(env,q.id,"Tarif topilmadi",true);
+  const aid=(await refAdmin(env,u.id))||(await superId(env));if(!aid)return cb(env,q.id,"Mas'ul admin yo‘q",true);
+  const card=await db1(env,"SELECT * FROM cards WHERE admin_id=?",[aid]);if(!card)return cb(env,q.id,"Admin kartasi sozlanmagan",true);
+  await stateSet(env,u.id,"payment",{admin:aid,plan:p.plan_name,days:p.days,price:p.price});
+  await cb(env,q.id,"");
+  return send(env,id,"⭐ <b>PRIME OBUNA · "+esc(p.plan_name)+"</b>\n\n💎 <b>To‘lov: "+formatMoney(p.price)+" so‘m</b>\n\n💳 <b>Uzcard / Humo</b>\n<code>"+esc(card.card_number)+"</code>\n👤 Karta egasi: <b>"+esc(card.card_owner)+"</b>\n\n1. Yuqoridagi kartaga to‘lov qiling.\n2. To‘lovdan keyin <b>To‘ladim</b> tugmasini bosing.\n3. Keyingi xabarda asl chekni yuboring.",{reply_markup:{inline_keyboard:[[{text:"✅ To‘ladim",callback_data:"prime_paid",style:"success"}],[{text:"⬅️ Orqaga",callback_data:"prime_cancel",style:"primary"}]]}});
+ }
+ if(d.startsWith("pay:")){
+  const bits=d.split(":"),pid=Number(bits[2]),payAction=bits[1],p=await db1(env,"SELECT * FROM payments WHERE id=?",[pid]);
+  if(!p)return cb(env,q.id,"To‘lov topilmadi",true);
+  if(p.admin_id!==u.id&&!s)return cb(env,q.id,"Ruxsat yo‘q",true);
+  if(payAction==="fake"){
+   if(p.status!=="pending")return cb(env,q.id,"To‘lov allaqachon ko‘rilgan",true);
+   await cb(env,q.id,"Fake deb belgilashni tasdiqlang",true);
+   return send(env,id,"🚫 <b>FAKE CHEK DEB BELGILAYSIZMI?</b>\n\nFaqat bank cheki soxta yoki tahrirlanganligi tekshirilgan bo‘lsa tasdiqlang. Ikkinchi tasdiqlangan holatda foydalanuvchi bloklanadi va oxirgi 48 soatdagi kuzatilgan chat xabarlari o‘chiriladi.",{reply_markup:{inline_keyboard:[[{text:"🚫 Ha, fake",callback_data:"pay:fake_confirm:"+pid,style:"danger"},{text:"⬅️ Bekor qilish",callback_data:"pay:fake_cancel:"+pid,style:"primary"}]]}});
+  }
+  if(payAction==="fake_cancel")return cb(env,q.id,"Bekor qilindi");
+  if(payAction==="fake_confirm"){
+   if(p.status!=="pending")return cb(env,q.id,"To‘lov allaqachon ko‘rilgan",true);
+   const upd=await dbRun(env,"UPDATE payments SET status='fake',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);
+   if(!upd.meta||upd.meta.changes!==1)return cb(env,q.id,"To‘lov allaqachon ko‘rilgan",true);
+   const old=await db1(env,"SELECT strike_count FROM fake_receipt_strikes WHERE user_id=?",[p.user_id]);
+   const count=Number(old&&old.strike_count||0)+1;
+   await dbRun(env,"INSERT INTO fake_receipt_strikes(user_id,strike_count,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET strike_count=excluded.strike_count,updated_at=excluded.updated_at",[p.user_id,count,now()]);
+   if(count<2){
+    await cb(env,q.id,"Fake chek qayd etildi · 1/2",true);
+    try{await send(env,p.user_id,"⚠️ <b>FAKE CHEK BO‘YICHA OGOHLANTIRISH</b>\n\nAdmin yuborgan chekingizni soxta yoki tahrirlangan deb tasdiqladi. Bu birinchi ogohlantirish. Takrorlansa, botdan bloklanasiz.");}catch(_){}
+    return send(env,id,"⚠️ Fake chek qayd etildi. Foydalanuvchiga birinchi ogohlantirish yuborildi. Keyingi tasdiqlangan holat bloklashga olib keladi.");
+   }
+   await dbRun(env,"INSERT INTO receipt_bans(user_id,reason,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at",[p.user_id,"2 ta admin tasdiqlagan fake Prime chek",now()]);
+   await cb(env,q.id,"2/2 · Foydalanuvchi bloklandi",true);
+   const cleanup=await deleteReceiptHistory(env,p.user_id);
+   return send(env,id,"🚫 <b>FOYDALANUVCHI BLOKLANDI</b>\n\n🆔 User: <code>"+p.user_id+"</code>\n⚠️ Tasdiqlangan fake cheklar: 2/2\n🧹 Xabarlarni o‘chirish: "+cleanup.deleted+"/"+cleanup.attempted+" ta muvaffaqiyatli. Telegram cheklovi yoki 48 soatlik muddat sabab ayrimlari qolishi mumkin.");
+  }
+  if(p.status!=="pending")return cb(env,q.id,"Allaqachon ko‘rilgan",true);
+  if(payAction==="ok"){
+   const usr=await db1(env,"SELECT prime_until FROM users WHERE user_id=?",[p.user_id]);let until;
+   if(!p.days)until="9999-12-31 23:59:59";
+   else{let dt=new Date();if(usr&&usr.prime_until){const old=new Date(String(usr.prime_until).replace(" ","T")+"Z");if(old>dt)dt=old;}dt.setUTCDate(dt.getUTCDate()+p.days);until=dt.toISOString().slice(0,19).replace("T"," ");}
+   const up=await dbRun(env,"UPDATE payments SET status='approved',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);
+   if(!up.meta||up.meta.changes!==1)return cb(env,q.id,"Allaqachon ko‘rilgan",true);
+   await dbRun(env,"UPDATE users SET prime_until=? WHERE user_id=?",[until,p.user_id]);
+   await cb(env,q.id,"Tasdiqlandi");
+   try{await send(env,p.user_id,"✅ <b>TO‘LOV TASDIQLANDI</b>\n⭐ Prime: "+esc(p.plan)+"\n📅 Tugash muddati: "+until);}catch(_){}
+   return;
+  }
+  if(payAction==="no"){
+   await dbRun(env,"UPDATE payments SET status='rejected',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);
+   await cb(env,q.id,"Rad etildi");
+   try{await send(env,p.user_id,"❌ Prime to‘lovi rad etildi. Agar chek asl bo‘lsa, admin bilan bog‘laning.");}catch(_){}
+   return;
+  }
+ }
  
 if(d==="balance:withdraw"){if(!(await isAdmin(env,u)))return cb(env,q.id,"Admin huquqi kerak",true);const b=await adminBalanceInfo(env,u.id),min=Math.max(0,((await appSetting(env,"min_withdrawal_uzs"))===null?1000:Number(await appSetting(env,"min_withdrawal_uzs"))||0));if(b.balance<min)return cb(env,q.id,"Yechish uchun balans yetarli emas. Hozir: "+num(b.balance)+" so'm",true);await stateSet(env,u.id,"withdraw_amount",{});await cb(env,q.id,"");return send(env,id,"💸 Qancha pul yechmoqchisiz?\n\nBalans: "+formatMoney(b.balance)+"\nMinimal: "+formatMoney(min),{reply_markup:backKb()});}
 if(d==="balance:refresh"){if(!(await isAdmin(env,u)))return cb(env,q.id,"Admin huquqi kerak",true);const b=await adminBalanceInfo(env,u.id);await cb(env,q.id,"Balans yangilandi");return send(env,id,"💰 <b>Referral balans</b>\n\n🚀 /start bosganlar: "+b.total+"\n✅ Kanal obunasi tasdiqlangan: "+b.verified+"\n⏳ Hali tasdiqlanmagan: "+b.pending+"\n💎 Har biri: "+formatMoney(b.reward)+"\n📈 Jami yig'ilgan: "+formatMoney(b.earned)+"\n💳 Yechish mumkin: "+formatMoney(b.balance),{reply_markup:{inline_keyboard:[[{text:"💸 Pul yechish",callback_data:"balance:withdraw",style:"success"}],[{text:"🔄 Yangilash",callback_data:"balance:refresh",style:"primary"}]]}});}
