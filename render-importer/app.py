@@ -149,7 +149,16 @@ async def make_client(state: dict[str, Any]) -> TelegramClient:
     return client
 
 async def check_admin_account(client: TelegramClient) -> dict[str, Any]:
+    try:
+        authorized = await client.is_user_authorized()
+    except Exception as exc:
+        log.warning("Telegram authorization check failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Telegram sessiyasini tekshirib bo‘lmadi. Internet aloqasini tekshirib qayta urinib ko‘ring.")
+    if not authorized:
+        raise HTTPException(status_code=401, detail="Telegram sessiyasi saqlangan, lekin akkaunt avtorizatsiyadan o‘tmagan. Telefon raqami va login kodini qayta kiriting.")
     me = await client.get_me()
+    if me is None:
+        raise HTTPException(status_code=401, detail="Telegram sessiyasida faol akkaunt topilmadi. Eski sessiyani yangilash uchun telefon raqami va login kodini qayta tasdiqlang.")
     username = (getattr(me, "username", None) or "").lower()
     if int(me.id) != ADMIN_ID or username != ADMIN_USERNAME:
         try:
@@ -158,6 +167,23 @@ async def check_admin_account(client: TelegramClient) -> dict[str, Any]:
             await client.disconnect()
         raise HTTPException(status_code=403, detail="Ulangan Telegram akkaunti ruxsat etilmagan. Faqat @omono_v.")
     return {"id": int(me.id), "username": username, "first_name": getattr(me, "first_name", "") or ""}
+    
+    
+async def complete_emoji_login(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
+    account = await check_admin_account(client)
+    session = client.session.save()
+    if not session or len(session) < 40:
+        raise HTTPException(status_code=502, detail="Telegram sessiyasi saqlanmadi. Qayta login qiling.")
+    state["session"] = session
+    state["status"] = "premium_emoji_ready"
+    state["completed_at"] = datetime.now(timezone.utc).isoformat()
+    state["account_verified"] = True
+    await write_state(state, token)
+    stored = await read_state(token)
+    if stored.get("session") != session or stored.get("purpose") != "emoji":
+        raise HTTPException(status_code=502, detail="Shifrlangan Telegram sessiyasi bazadan qayta tekshirilmadi. Loginni qaytadan bajaring.")
+    return {"ok": True, "status": "premium_emoji_ready", "import_started": False, "account": account}
+
 
 async def channel_entity(client: TelegramClient, marked_id: int):
     async for dialog in client.iter_dialogs(limit=1000):
@@ -566,11 +592,7 @@ async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None =
                 await write_state(state, token)
                 return {"ok": True, "status": "password_needed"}
             if state.get("purpose") == "emoji":
-                state["session"] = client.session.save()
-                state["status"] = "premium_emoji_ready"
-                state["completed_at"] = datetime.now(timezone.utc).isoformat()
-                await write_state(state, token)
-                return {"ok": True, "status": "premium_emoji_ready", "import_started": False}
+                return await complete_emoji_login(client, state, token)
             scan = await start_import(client, state, token)
             return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except PhoneCodeInvalidError:
@@ -602,11 +624,7 @@ async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | No
         try:
             await client.sign_in(password=password)
             if state.get("purpose") == "emoji":
-                state["session"] = client.session.save()
-                state["status"] = "premium_emoji_ready"
-                state["completed_at"] = datetime.now(timezone.utc).isoformat()
-                await write_state(state, token)
-                return {"ok": True, "status": "premium_emoji_ready", "import_started": False}
+                return await complete_emoji_login(client, state, token)
             scan = await start_import(client, state, token)
             return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except HTTPException:
@@ -1132,7 +1150,7 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                     # The 'free' flag marks emoji that do not require Premium.
                     if bool(getattr(custom, "free", False)):
                         continue
-                    alt = str(getattr(custom, "alt", "") or "")
+                    alt = unicodedata.normalize("NFKC", str(getattr(custom, "alt", "") or "").strip())
                     document_id = str(getattr(document, "id", "") or "")
                     if not alt or not document_id:
                         continue
@@ -1153,10 +1171,12 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
             def score(item: dict[str, Any]) -> tuple[int, int, int]:
                 title = item["pack_title"].lower()
                 visual = sum(word in title for word in ("premium", "animated", "3d", "neon", "gold", "glow", "cute", "luxury"))
+                alphabet_bonus = sum(word in title for word in ("alphabet", "letter", "letters", "font", "text", "typography"))
+                number_bonus = sum(word in title for word in ("number", "numbers", "digit", "digits"))
                 return (
                     int(bool(item["animated"])),
                     int(item["source"] == "installed"),
-                    visual,
+                    visual + alphabet_bonus * 3 + number_bonus * 2,
                 )
 
             best: dict[str, dict[str, Any]] = {}
@@ -1178,7 +1198,9 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                 if item.get("animated") and item.get("alt") and str(item.get("id", "")).isdigit()
             }
             if not premium_map:
-                raise HTTPException(status_code=422, detail="Telegram akkauntingizdan animatsion Premium Custom Emoji topilmadi. Emoji to‘plamlarini o‘rnating va qayta urinib ko‘ring.")
+                raise HTTPException(status_code=422, detail="Telegram akkauntingizdan animatsion Premium Custom Emoji topilmadi. Telegram sozlamalarida Premium emoji to‘plamlarini o‘rnating va qayta urinib ko‘ring.")
+            letter_count = sum(1 for glyph in premium_map if len(glyph) == 1 and glyph.isalpha() and glyph.isascii())
+            digit_count = sum(1 for glyph in premium_map if re.fullmatch(r"[0-9](?:\uFE0F?\u20E3)?", glyph))
             state["session"] = client.session.save()
             await write_state(state, token)
             stored = await bridge_request({"action": "store_emoji_map", "emoji_map": premium_map}, token)
@@ -1190,6 +1212,8 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
                 "featured_custom_emoji_sets": len(getattr(featured, "sets", []) or []),
                 "scanned_emoji_sets": len(refs),
                 "candidate_emoji_count": len(candidates),
+                "letter_emoji_count": letter_count,
+                "digit_emoji_count": digit_count,
                 "premium_custom_emojis": selected[:500],
                 "animated_count": sum(1 for item in selected if item["animated"]),
             }
