@@ -542,7 +542,7 @@ function importKb(){return {keyboard:[
 function manualImportTypeKb(){return {inline_keyboard:[[{text:"🆓 Free",callback_data:"manual_import_type:0",style:"success"},{text:"⭐ Prime",callback_data:"manual_import_type:1",style:"primary"}]]};}
 function manualImportKb(count){
  return {keyboard:[
-  [{text:"✅ Bazaga saqlash ("+Number(count||0)+")",style:"success"}],
+  [{text:"✅ Bazaga saqlash",style:"success"}],
   [{text:"❌ Bekor qilish",style:"danger"}]
  ],resize_keyboard:true,is_persistent:true};
 }
@@ -679,14 +679,16 @@ async function sendPrimeOffer(env,id,u,context){
   context?esc(context):"⭐ belgili maxsus kinolar va seriallarni tomosha qilish uchun Prime obunasi kerak.",
   "",
   "💳 <b>Obuna nimaga sarflanadi?</b>",
-  "Videolarni topish va joylashga ketgan vaqt-mehnat, internet va server xarajatlariga yordam beradi. Har bir to‘lovning <b>30% hayriyaga</b> ajratiladi.",
+  "Videolarni topish va joylashga ketgan vaqt-mehnat, internet va server xarajatlarini qo‘llab-quvvatlaydi. Har bir to‘lovning <b>30% hayriyaga</b> ajratiladi.",
   "",
-  "🆓 Oddiy kinolar bepul qoladi.",
+  "⭐ Hozirgi katalogdagi barcha kinolar va seriallar Prime obunasi orqali ochiladi.",
   "",
   "💎 <b>Tarifni tanlang:</b>"
  ];
+ if(locked)lines.push(...ps.map(p=>"• <b>"+esc(p.plan_name)+"</b> — "+formatMoney(p.price)));
  if(!locked)lines.splice(lines.length-2,2,"","⚠️ Hozircha Prime kontent mavjud emas. Yangi Prime kinolar qo‘shilgach obuna olish mumkin.");
- const markup=locked?{reply_markup:{inline_keyboard:ps.map(p=>[{text:p.plan_name+" — "+num(p.price)+" so‘m",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ const planIcon=p=>p.plan_key==="7"?"✨ ":p.plan_key==="1oy"?"💎 ":p.plan_key==="3oy"?"👑 ":"🏆 ";
+ const markup=locked?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+p.plan_name+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join("\n"),markup);
 }
 
@@ -702,7 +704,7 @@ function seriesPageKeyboard(seriesId,rows,page,pages,currentId){
  if(pages>1){
   const nav=[];
   if(page>0)nav.push({text:"⬅️ Oldingi",callback_data:"seriespage:"+seriesId+":"+(page-1),style:"danger"});
-  nav.push({text:(page+1)+"/"+pages,callback_data:"seriespage:"+seriesId+":"+page,style:"primary"});
+  nav.push({text:"📄 Sahifa",callback_data:"seriespage:"+seriesId+":"+page,style:"primary"});
   if(page+1<pages)nav.push({text:"Keyingi ➡️",callback_data:"seriespage:"+seriesId+":"+(page+1),style:"success"});
   lines.push(nav);
  }
@@ -877,7 +879,7 @@ async function listMovies(env,id,page,editId,u){
  const buttons=rows.map(x=>[{text:(x.kind==="series"?"📺 ":"🎬 ")+(x.prime_only?"⭐ ":"")+String(x.title||"Nomsiz").slice(0,48),callback_data:(x.kind==="series"?"series_select:":"movie:")+x.id,style:"primary"}]);
  const nav=[];
  if(page>0)nav.push({text:"⬅️ Oldingi",callback_data:"list:"+(page-1),style:"danger"});
- nav.push({text:(page+1)+"/"+pages,callback_data:"list:none",style:"primary"});
+ nav.push({text:"📄 Sahifa",callback_data:"list:none",style:"primary"});
  if(page+1<pages)nav.push({text:"Keyingi ➡️",callback_data:"list:"+(page+1),style:"success"});
  if(pages>1)buttons.push(nav);
  const markup={inline_keyboard:buttons};
@@ -1014,8 +1016,10 @@ async function pricingText(env){
  return "🏷 <b>AKSIYA / NARXLAR</b>\n\n⭐ <b>PRIME tariflari</b>\n"+p.map(x=>esc(x.plan_name)+": "+formatMoney(x.price)).join("\n")+"\n\n🎬 <b>Kino buyurtma</b>\nHolati: "+(mode==="paid"?"💳 PULLI":"🆓 BEPUL")+"\nNarxi: "+formatMoney(price)+"\n\n🎁 <b>Referral mukofoti</b>\nHar bir obunasi tasdiqlangan yangi referral: "+formatMoney(reward)+"\n\n💸 Minimal pul yechish: "+formatMoney(minimum);
 }
 function pricingSettingsKb(p,mode,price,reward,minimum=1000){
- return {inline_keyboard:[...p.map(x=>[{text:x.plan_name+" — "+num(x.price)+" so'm",callback_data:"price:"+x.plan_key,style:"primary"}]),[{text:mode==="paid"?"🎬 Buyurtma: PULLI":"🎬 Buyurtma: BEPUL",callback_data:"price:noop",style:mode==="paid"?"success":"primary"}],[{text:"🆓 Bepul",callback_data:"price:order_mode:free",style:"success"},{text:"💳 Pulli",callback_data:"price:order_mode:paid",style:"danger"}],[{text:"💵 Buyurtma narxi: "+num(price)+" so'm",callback_data:"price:order_amount",style:"primary"}],[{text:"🎁 Referral mukofoti: "+num(reward)+" so'm",callback_data:"price:referral_reward",style:"success"}],[{text:"💸 Minimal yechish: "+num(minimum)+" so'm",callback_data:"price:min_withdrawal",style:"primary"}],[{text:"↩️ Standart narxlarni tiklash",callback_data:"price:reset",style:"danger"}]]};
+ const planLabel=x=>x.plan_key==="7"?"✨ Haftalik tarif":x.plan_key==="1oy"?"💎 Oylik tarif":x.plan_key==="3oy"?"👑 Choraklik tarif":"🏆 Umrbod tarif";
+ return {inline_keyboard:[...p.map(x=>[{text:planLabel(x)+" — narxini o‘zgartirish",callback_data:"price:"+x.plan_key,style:"primary"}]),[{text:mode==="paid"?"🎬 Buyurtma: PULLI":"🎬 Buyurtma: BEPUL",callback_data:"price:noop",style:mode==="paid"?"success":"primary"}],[{text:"🆓 Bepul",callback_data:"price:order_mode:free",style:"success"},{text:"💳 Pulli",callback_data:"price:order_mode:paid",style:"danger"}],[{text:"💵 Buyurtma narxini o‘zgartirish",callback_data:"price:order_amount",style:"primary"}],[{text:"🎁 Referral mukofotini o‘zgartirish",callback_data:"price:referral_reward",style:"success"}],[{text:"💸 Minimal yechish summasini o‘zgartirish",callback_data:"price:min_withdrawal",style:"primary"}],[{text:"↩️ Standart narxlarni tiklash",callback_data:"price:reset",style:"danger"}]]};
 }
+
 
 async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
  if(t==="/premium_emoji_set"){
@@ -1168,10 +1172,10 @@ if(st.state==="single_message_lookup"){
   "• ⭐ belgili maxsus kinolarni tomosha qilish",
   "• ⭐ belgili seriallarning barcha qismlariga kirish",
   "• Obuna muddati davomida Prime kontentga kirish",
-   "🆓 Oddiy kinolar bepul qoladi — Prime faqat ⭐ bilan belgilangan kontent uchun.",
+   "⭐ Hozirgi katalogdagi barcha kinolar va seriallar Prime orqali ochiladi.",
    "",
    "💳 <b>Obuna puli nimani qo‘llab-quvvatlaydi?</b>",
-   "To‘lov maxsus kontentni joylash va serverda saqlash, KinoCinema xizmatini yuritish xarajatlarini qoplashga yordam beradi.",
+   "To‘lov videolarni topish va joylashga ketgan vaqt-mehnat, internet va server xarajatlarini qo‘llab-quvvatlaydi. Har bir to‘lovning 30% hayriyaga ajratiladi.",
    "",
   "💎 <b>Tariflar</b>"];
  for(const p of ps){
@@ -1186,7 +1190,8 @@ if(st.state==="single_message_lookup"){
  if(active){const until=new Date(String(urow.prime_until).replace(" ","T")+"Z");lines.push("","✅ <b>Obunangiz faol</b>","📅 Tugash muddati: "+until.toLocaleString("uz-UZ",{timeZone:"Asia/Tashkent"}));}
  else if(locked>0)lines.push("","Kerakli tarifni tanlang:");
  else lines.push("","💡 <b>Narxlar ochiq ko‘rsatilgan — hozircha to‘lov olinmaydi.</b>");
- const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:p.plan_name+" — "+num(p.price)+" so‘m",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
+ const planIcon=p=>p.plan_key==="7"?"✨ ":p.plan_key==="1oy"?"💎 ":p.plan_key==="3oy"?"👑 ":"🏆 ";
+ const markup=(!active&&locked>0)?{reply_markup:{inline_keyboard:ps.map(p=>[{text:planIcon(p)+p.plan_name+" — tanlash",callback_data:"prime:"+p.plan_key,style:"success"}])}}:{};
  return send(env,id,lines.join(nl),markup);
  }
 if(t==="📚 Kinolar ro'yxati")return listMovies(env,id,0,null,u);
