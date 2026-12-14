@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telethon import TelegramClient, utils
 from telethon.sessions import StringSession
+from telethon.tl import functions, types
 from telethon.errors import SessionPasswordNeededError, FloodWaitError, PhoneCodeInvalidError, PhoneCodeExpiredError, PhoneNumberInvalidError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -1046,6 +1047,116 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
         "has_session": bool(state.get("session") and state.get("api_hash")),
         "series_repair": state.get("series_repair"),
     }
+
+
+@app.post("/bridge/premium-emoji-catalog")
+async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default=None)):
+    token = require_bridge(x_import_bridge_key)
+    async with lock:
+        state = await read_state(token)
+        client = await make_client(state)
+        try:
+            account = await check_admin_account(client)
+            installed = await client(functions.messages.GetEmojiStickersRequest(hash=0))
+            featured = await client(functions.messages.GetFeaturedEmojiStickersRequest(hash=0))
+            refs: list[tuple[Any, str]] = []
+            seen: set[int] = set()
+            for label, collection in (
+                ("installed", getattr(installed, "sets", []) or []),
+                ("featured", getattr(featured, "sets", []) or []),
+            ):
+                for covered in collection:
+                    sticker_set = getattr(covered, "set", None) or covered
+                    set_id = int(getattr(sticker_set, "id", 0) or 0)
+                    access_hash = int(getattr(sticker_set, "access_hash", 0) or 0)
+                    if not set_id or not access_hash or set_id in seen:
+                        continue
+                    seen.add(set_id)
+                    refs.append((sticker_set, label))
+                    if len(refs) >= 60:
+                        break
+                if len(refs) >= 60:
+                    break
+
+            candidates: list[dict[str, Any]] = []
+            for sticker_set, source in refs:
+                try:
+                    full = await client(functions.messages.GetStickerSetRequest(
+                        stickerset=types.InputStickerSetID(
+                            id=int(sticker_set.id),
+                            access_hash=int(sticker_set.access_hash),
+                        ),
+                        hash=0,
+                    ))
+                except Exception as exc:
+                    log.info("Could not inspect emoji set %s (%s)", getattr(sticker_set, "short_name", ""), type(exc).__name__)
+                    continue
+
+                pack_title = str(getattr(getattr(full, "set", None), "title", None) or getattr(sticker_set, "title", "") or "")
+                pack_short_name = str(getattr(getattr(full, "set", None), "short_name", None) or getattr(sticker_set, "short_name", "") or "")
+                for document in (getattr(full, "documents", []) or []):
+                    custom = next(
+                        (attribute for attribute in (getattr(document, "attributes", []) or [])
+                         if attribute.__class__.__name__ == "DocumentAttributeCustomEmoji"),
+                        None,
+                    )
+                    if custom is None:
+                        continue
+                    # The 'free' flag marks emoji that do not require Premium.
+                    if bool(getattr(custom, "free", False)):
+                        continue
+                    alt = str(getattr(custom, "alt", "") or "")
+                    document_id = str(getattr(document, "id", "") or "")
+                    if not alt or not document_id:
+                        continue
+                    mime = str(getattr(document, "mime_type", "") or "")
+                    animated = mime == "application/x-tgsticker" or mime.startswith("video/")
+                    candidates.append({
+                        "id": document_id,
+                        "alt": alt,
+                        "animated": animated,
+                        "mime_type": mime,
+                        "pack_title": pack_title[:100],
+                        "pack_short_name": pack_short_name[:100],
+                        "source": source,
+                    })
+
+            # Keep the strongest candidate for every alt emoji. Prefer animated,
+            # already-installed packs, and packs with visual/animation hints in the title.
+            def score(item: dict[str, Any]) -> tuple[int, int, int]:
+                title = item["pack_title"].lower()
+                visual = sum(word in title for word in ("premium", "animated", "3d", "neon", "gold", "glow", "cute", "luxury"))
+                return (
+                    int(bool(item["animated"])),
+                    int(item["source"] == "installed"),
+                    visual,
+                )
+
+            best: dict[str, dict[str, Any]] = {}
+            for item in candidates:
+                old = best.get(item["alt"])
+                if old is None or score(item) > score(old):
+                    best[item["alt"]] = item
+            selected = sorted(
+                best.values(),
+                key=lambda item: (
+                    not bool(item["animated"]),
+                    item["source"] != "installed",
+                    item["alt"],
+                ),
+            )
+            state["session"] = client.session.save()
+            await write_state(state, token)
+            return {
+                "ok": True,
+                "account": account,
+                "installed_custom_emoji_sets": len(getattr(installed, "sets", []) or []),
+                "featured_custom_emoji_sets": len(getattr(featured, "sets", []) or []),
+                "premium_custom_emojis": selected[:500],
+                "animated_count": sum(1 for item in selected if item["animated"]),
+            }
+        finally:
+            await client.disconnect()
 
 @app.post("/bridge/cancel")
 async def cancel(x_import_bridge_key: str | None = Header(default=None)):
