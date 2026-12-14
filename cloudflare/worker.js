@@ -446,7 +446,7 @@ async function premiumEmojiHtml(env,value){
    segment=segment.replace(new RegExp(phrase,"giu"),matched=>Array.from(matched).map(char=>{
     if(!/[A-Za-z]/.test(char))return char;
     const id=letterIds.get(char.toUpperCase());
-    return id?'<tg-emoji emoji-id="'+id+'">'+char.toUpperCase()+'</tg-emoji>':char;
+    return id?'<tg-emoji emoji-id="'+id+'">'+char+'</tg-emoji>':char;
    }).join(""));
   }
   return segment;
