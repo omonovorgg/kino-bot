@@ -458,6 +458,8 @@ def build_caption(item: dict[str, Any]) -> str:
     return f"{header_text}\n{footer}"
 
 async def start_import(client: TelegramClient, state: dict[str, Any], token: str) -> dict[str, Any]:
+    if state.get("purpose", "import") != "import":
+        raise HTTPException(status_code=403, detail="Bu Telegram sessiyasi faqat Premium emoji katalogi uchun. Kino importi bloklangan.")
     account = await check_admin_account(client)
     # Validate source membership and destination posting rights before queuing the scan.
     await channel_entity(client, SOURCE_CHAT_ID)
@@ -496,6 +498,10 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
     api_hash = str(payload.get("api_hash", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
         raise HTTPException(status_code=400, detail="API_HASH 32 ta hexadecimal belgidan iborat bo‘lishi kerak.")
+    identity = await bridge_request({"action": "validate_token"}, token)
+    purpose = str(identity.get("purpose") or "import")
+    if purpose not in ("import", "emoji"):
+        raise HTTPException(status_code=403, detail="Telegram sessiyasi uchun ruxsat turi noto‘g‘ri.")
     async with lock:
         state = await read_state(token)
         if state.get("status") in ("scanning", "importing"):
@@ -504,6 +510,7 @@ async def set_credentials(payload: dict[str, Any], x_import_bridge_key: str | No
             "api_id": API_ID_DEFAULT,
             "api_hash": api_hash,
             "ui_token": str(payload.get("ui_token") or token),
+            "purpose": purpose,
             "status": "credentials_ready",
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -558,6 +565,12 @@ async def verify_code(payload: dict[str, Any], x_import_bridge_key: str | None =
                 state["status"] = "password_needed"
                 await write_state(state, token)
                 return {"ok": True, "status": "password_needed"}
+            if state.get("purpose") == "emoji":
+                state["session"] = client.session.save()
+                state["status"] = "premium_emoji_ready"
+                state["completed_at"] = datetime.now(timezone.utc).isoformat()
+                await write_state(state, token)
+                return {"ok": True, "status": "premium_emoji_ready", "import_started": False}
             scan = await start_import(client, state, token)
             return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except PhoneCodeInvalidError:
@@ -588,6 +601,12 @@ async def verify_password(payload: dict[str, Any], x_import_bridge_key: str | No
         client = await make_client(state)
         try:
             await client.sign_in(password=password)
+            if state.get("purpose") == "emoji":
+                state["session"] = client.session.save()
+                state["status"] = "premium_emoji_ready"
+                state["completed_at"] = datetime.now(timezone.utc).isoformat()
+                await write_state(state, token)
+                return {"ok": True, "status": "premium_emoji_ready", "import_started": False}
             scan = await start_import(client, state, token)
             return {"ok": True, "status": scan.get("status", "scanning"), "ready": scan["ready"], "missing_code": scan["missing_code"], "already_imported": scan["already_imported"], "series": scan["series"]}
         except HTTPException:
@@ -766,6 +785,8 @@ async def start_sync(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
     async with lock:
         state = await read_state(token)
+        if state.get("purpose", "import") != "import":
+            raise HTTPException(status_code=403, detail="Bu sessiya faqat Premium emoji uchun; kino importi o‘chirilgan.")
         if not state.get("session") or not state.get("api_hash"):
             raise HTTPException(status_code=409, detail="Telegram akkaunt sessiyasi yo‘q. Avval himoyalangan sahifadan bir marta ulang.")
         if state.get("status") in ("scanning", "importing"):
@@ -1038,6 +1059,7 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
     return {
         "ok": True,
         "status": state.get("status", "idle"),
+        "purpose": state.get("purpose", "import"),
         "copied": job.get("copied", summary.get("copied", 0)),
         "failed": job.get("failed", summary.get("failed", 0)),
         "total": job.get("ready", summary.get("total", 0)),
@@ -1052,8 +1074,13 @@ async def status(x_import_bridge_key: str | None = Header(default=None)):
 @app.post("/bridge/premium-emoji-catalog")
 async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default=None)):
     token = require_bridge(x_import_bridge_key)
+    identity = await bridge_request({"action": "validate_token"}, token)
+    if identity.get("purpose") != "emoji":
+        raise HTTPException(status_code=403, detail="Bu token faqat Premium emoji katalogi uchun emas.")
     async with lock:
         state = await read_state(token)
+        if state.get("purpose") != "emoji":
+            raise HTTPException(status_code=403, detail="Sessiya emoji-only rejimida emas.")
         client = await make_client(state)
         try:
             account = await check_admin_account(client)
@@ -1236,6 +1263,7 @@ async def ui_status(authorization: str | None = Header(default=None)):
     result = {
         "ok": True,
         "status": state.get("status", "idle"),
+        "purpose": state.get("purpose", "import"),
         "copied": job.get("copied", summary.get("copied", 0)),
         "failed": job.get("failed", summary.get("failed", 0)),
         "total": job.get("ready", summary.get("total", 0)),
