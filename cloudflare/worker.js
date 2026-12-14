@@ -590,6 +590,7 @@ function adminKb(superUser){
  ];
  if(superUser){
   rows.push([{text:"📥 Kino importi",style:"success"}]);
+  rows.push([{text:"✨ Premium emoji ulash",style:"success"}]);
   rows.push([{text:"📨 Xabar yuborish",style:"primary"}]);
   rows.push([{text:"🏷 Aksiya / Narxlar",style:"primary"}]);
   rows.push([{text:"👥 Adminlar",style:"primary"},{text:"🛠 Texnik",style:"primary"}]);
