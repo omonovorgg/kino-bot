@@ -411,10 +411,69 @@ async function nextMovieCode(env){
  }
  throw new Error("Bo‘sh kino kodi ajratilmadi. Admin bilan tekshiring.");
 }
+
+async function premiumEmojiHtml(env,value){
+ let text=String(value==null?"":value);
+ let raw=null;
+ try{raw=await appSetting(env,"premium_emoji_map");}catch(_){return text;}
+ if(!raw)return text;
+ let map={};
+ try{map=JSON.parse(raw)||{};}catch(_){return text;}
+ const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))).sort((a,b)=>b[0].length-a[0].length);
+ for(const [glyph,id] of entries){
+  const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
+  text=text.split(glyph).join(tag);
+ }
+ return text;
+}
+async function reactToIncomingMessage(env,m){
+ if(!m||!m.chat||m.chat.type!=="private"||!m.message_id||!m.from||m.from.is_bot)return false;
+ const customEntities=[...(Array.isArray(m.entities)?m.entities:[]),...(Array.isArray(m.caption_entities)?m.caption_entities:[])];
+ const customEntity=customEntities.find(e=>e&&e.type==="custom_emoji"&&e.custom_emoji_id);
+ const customStickerId=m.sticker&&m.sticker.custom_emoji_id?String(m.sticker.custom_emoji_id):null;
+ const customId=customEntity?String(customEntity.custom_emoji_id):customStickerId;
+ if(customId){
+  try{
+   await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"custom_emoji",custom_emoji_id:customId}],is_big:true});
+   return true;
+  }catch(_){}
+ }
+ try{
+  await api(env,"setMessageReaction",{chat_id:m.chat.id,message_id:m.message_id,reaction:[{type:"emoji",emoji:"🔥"}],is_big:true});
+  return true;
+ }catch(_){return false;}
+}
+async function capturePremiumEmojiMap(env,m){
+ const sample=String(m.text||m.caption||"");
+ const entities=[...(Array.isArray(m.entities)?m.entities:[]),...(Array.isArray(m.caption_entities)?m.caption_entities:[])];
+ const found={};
+ for(const e of entities){
+  if(!e||e.type!=="custom_emoji"||!e.custom_emoji_id)continue;
+  const start=Number(e.offset),length=Number(e.length);
+  if(!Number.isInteger(start)||!Number.isInteger(length)||start<0||length<1)continue;
+  const glyph=sample.slice(start,start+length);
+  if(!glyph||!glyph.trim())continue;
+  found[glyph]=String(e.custom_emoji_id);
+ }
+ if(!Object.keys(found).length)return {ok:false,count:0};
+ let old={};
+ try{old=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){}
+ const merged=Object.assign({},old,found);
+ await setAppSetting(env,"premium_emoji_map",JSON.stringify(merged));
+ return {ok:true,count:Object.keys(found).length,total:Object.keys(merged).length,glyphs:Object.keys(found)};
+}
 function now(){return new Date().toISOString().slice(0,19).replace("T"," ");}
 function esc(x){return String(x==null?"":x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 function num(x){return Number(x||0).toLocaleString("en-US").replace(/,/g," ");}
-async function api(env,m,p){const r=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+m,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(p||{})});const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));return j.result;}
+async function api(env,m,p){
+ const payload=Object.assign({},p||{});
+ if(payload.parse_mode==="HTML"){
+  if(typeof payload.text==="string")payload.text=await premiumEmojiHtml(env,payload.text);
+  if(typeof payload.caption==="string")payload.caption=await premiumEmojiHtml(env,payload.caption);
+ }
+ const r=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+m,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+ const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));return j.result;
+}
 async function send(env,id,text,extra){try{return await api(env,"sendMessage",Object.assign({chat_id:id,text:text,parse_mode:"HTML",disable_web_page_preview:true},extra||{}));}catch(e){if(/bot was blocked|user is deactivated|chat not found|forbidden/i.test(String(e.message||e))){try{await dbRun(env,"UPDATE users SET blocked_at=? WHERE user_id=?",[now(),id]);}catch(_){}}throw e;}}
 async function cb(env,id,text,alert){try{return await api(env,"answerCallbackQuery",{callback_query_id:id,text:text||"",show_alert:!!alert});}catch(_){return null;}}
 function mainKb(){return {keyboard:[[{text:"🔎 Kino qidirish",style:"primary"}],[{text:"⭐ Prime status",style:"success"},{text:"📚 Kinolar ro'yxati",style:"primary"}],[{text:"📸 Instagramga qaytish",style:"primary"},{text:"🎬 Kino buyurtma qilish",style:"success"}]],resize_keyboard:true,is_persistent:true};}
@@ -922,13 +981,30 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
  return {inline_keyboard:[...p.map(x=>[{text:x.plan_name+" — "+num(x.price)+" so'm",callback_data:"price:"+x.plan_key,style:"primary"}]),[{text:mode==="paid"?"🎬 Buyurtma: PULLI":"🎬 Buyurtma: BEPUL",callback_data:"price:noop",style:mode==="paid"?"success":"primary"}],[{text:"🆓 Bepul",callback_data:"price:order_mode:free",style:"success"},{text:"💳 Pulli",callback_data:"price:order_mode:paid",style:"danger"}],[{text:"💵 Buyurtma narxi: "+num(price)+" so'm",callback_data:"price:order_amount",style:"primary"}],[{text:"🎁 Referral mukofoti: "+num(reward)+" so'm",callback_data:"price:referral_reward",style:"success"}],[{text:"💸 Minimal yechish: "+num(minimum)+" so'm",callback_data:"price:min_withdrawal",style:"primary"}],[{text:"↩️ Standart narxlarni tiklash",callback_data:"price:reset",style:"danger"}]]};
 }
 
-async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);const s=await isSuper(u);
+async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
+ if(t==="/premium_emoji_set"){
+  if(!(await isAdmin(env,u))||u.id!==2109569429)return send(env,id,"❌ Bu buyruq faqat super-admin uchun.");
+  await stateSet(env,u.id,"premium_emoji_capture",{});
+  return send(env,id,"✨ <b>Premium emoji ulash</b>\n\nEndi bitta xabarda 8–15 ta yoqtirgan animatsion Premium Custom Emoji yuboring. Emoji'larni matn ichiga qo‘ying — alohida sticker qilib yubormang.\n\nBot ularning haqiqiy ID'larini saqlaydi va keyingi xabarlarda mos belgilarni animatsion Premium emoji bilan ko‘rsatadi.",{reply_markup:backKb()});
+ }
+ if(t==="/premium_emoji_status"){
+  if(!(await isAdmin(env,u))||u.id!==2109569429)return send(env,id,"❌ Bu buyruq faqat super-admin uchun.");
+  let map={};try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){}
+  return send(env,id,"✨ <b>Premium emoji holati</b>\n\nUlangan animatsion belgilar: <b>"+Object.keys(map).length+"</b>\n\nYangi emoji qo‘shish: /premium_emoji_set");
+ }
  if(t.startsWith("/start")){await stateSet(env,u.id,null);const a=t.split(/\s+/)[1]||"";if(a.startsWith("ref_")){const rid=Number(a.slice(4));if(Number.isSafeInteger(rid))await setReferral(env,u.id,rid);}if(!(await subscribed(env,u)))return showSub(env,id);await creditReferralReward(env,u.id);return showMain(env,id);}
  if(t.startsWith("/admin")){await stateSet(env,u.id,null);if(!(await isAdmin(env,u)))return send(env,id,"❌ Siz admin emassiz.");return showAdmin(env,id,s);}
  if(!(await isAdmin(env,u))&&!(await subscribed(env,u)))return showSub(env,id);await creditReferralReward(env,u.id);
  const st=await stateGet(env,u.id), d=st?st.data:{};
  if(t==="❌ Bekor qilish"||t==="⬅️ Orqaga"){const oldState=st?st.state:"";await stateSet(env,u.id,null);if(oldState==="manual_import_collect")return send(env,id,"📥 Kino importi",{reply_markup:importKb()});if(oldState.indexOf("movie_")===0||oldState.indexOf("edit_")===0||oldState==="delete_movie"||oldState==="delete_confirm")return send(env,id,"🎬 Kino boshqaruvi",{reply_markup:movieKb()});if(oldState.indexOf("broadcast_")===0||oldState.indexOf("single_message_")===0||oldState.indexOf("withdraw_")===0||oldState==="price"||oldState==="config_price"||oldState==="server_channel_add")return oldState==="server_channel_add"?send(env,id,"📦 Kino serveri",{reply_markup:serverKb()}):showAdmin(env,id,s);if(oldState==="card_number"||oldState==="card_owner")return send(env,id,"💳 Karta sozlamalari",{reply_markup:cardKb()});return showMain(env,id);}
  if(st){
+  if(st.state==="premium_emoji_capture"){
+   if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Faqat super-admin emoji ulay oladi.");}
+   const captured=await capturePremiumEmojiMap(env,m);
+   if(!captured.ok)return send(env,id,"❌ Bu xabarda Premium Custom Emoji topilmadi. Oddiy emoji yoki alohida sticker emas, matn ichidagi Premium animatsion emoji yuboring.",{reply_markup:backKb()});
+   await stateSet(env,u.id,null);
+   return send(env,id,"✅ <b>Premium emoji'lar ulandi!</b>\n\n✨ Yangi qo‘shildi: "+captured.count+" ta\n🎬 Jami ulangan: "+captured.total+" ta\n\nEndi bot xabarlari va video caption'larida mos emoji'lar animatsion Premium ko‘rinishda chiqadi.");
+  }
   if(st.state==="manual_import_collect"){
    if(!s||u.id!==2109569429){await stateSet(env,u.id,null);return send(env,id,"❌ Bu import faqat super-admin uchun.");}
    const items=Array.isArray(d.items)?d.items:[];const sourceId=String(d.source_id||"-1003863001827");const targetId=String(d.target_id||d.server_id||"");
