@@ -439,18 +439,28 @@ async function premiumEmojiHtml(env,value){
   if(match&&!digits[match[1]])digits[match[1]]={id:String(id),glyph};
  }
  const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph));
+ const fallbackGlyph=["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔"].find(glyph=>map[glyph]);
+ const fallbackTag=fallbackGlyph?'<tg-emoji emoji-id="'+String(map[fallbackGlyph])+'">'+fallbackGlyph+'</tg-emoji>':"";
  const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"]];
  for(const [original,target] of aliases){
   const id=map[target];
   if(id)text=text.split(original).join('<tg-emoji emoji-id="'+String(id)+'">'+target+'</tg-emoji>');
  }
  const parts=text.split(/(<[^>]+>)/g);
- for(let i=0;i<parts.length;i+=2){
+ let insideCustomEmoji=false;
+ for(let i=0;i<parts.length;i++){
+  if(i%2===1){
+   if(/^<tg-emoji\b/.test(parts[i]))insideCustomEmoji=true;
+   else if(parts[i]==="</tg-emoji>")insideCustomEmoji=false;
+   continue;
+  }
+  if(insideCustomEmoji)continue;
   let segment=parts[i];
   for(const [glyph,id] of regular){
    const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
    segment=segment.split(glyph).join(tag);
   }
+  if(fallbackTag)segment=segment.replace(/\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*|\p{Regional_Indicator}{2}/gu,fallbackTag);
   segment=segment.replace(/\d+/g,run=>[...run].map(d=>{
    const item=digits[d];
    return item?'<tg-emoji emoji-id="'+item.id+'">'+item.glyph+'</tg-emoji>':d;
