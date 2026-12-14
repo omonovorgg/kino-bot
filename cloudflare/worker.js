@@ -1216,7 +1216,7 @@ async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").t
    let result={};try{result=await response.json();}catch(_){}
    if(!response.ok||!result.ok)throw new Error(String(result.detail||result.error||"Telegram emoji katalogini o‘qib bo‘lmadi."));
    const candidates=Array.isArray(result.premium_custom_emojis)?result.premium_custom_emojis:[];
-   const selected=candidates.filter(x=>x&&x.animated&&x.alt&&/^\d+$/.test(String(x.id||"")));
+   const selected=candidates.filter(x=>x&&x.alt&&/^\d+$/.test(String(x.id||""))&&(x.animated||/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(String(x.alt))));
    const map={};
    for(const item of selected)if(!map[item.alt])map[item.alt]=String(item.id);
    if(!Object.keys(map).length)return send(env,id,"⚠️ Akkauntdan animatsion Premium Custom Emoji topilmadi. Telegram Premium Emoji to‘plamini o‘rnating va qayta skanerlang.");
