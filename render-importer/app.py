@@ -1316,6 +1316,27 @@ async def ui_sync(authorization: str | None = Header(default=None)):
     token = await _require_ui(authorization)
     return await start_sync(token)
 
+@app.post("/ui/premium-emoji-reset")
+async def ui_premium_emoji_reset(authorization: str | None = Header(default=None)):
+    token = await _require_ui(authorization)
+    state = await read_state(token)
+    if state.get("purpose") != "emoji":
+        raise HTTPException(status_code=403, detail="Bu havola Premium emoji ulash uchun emas.")
+    api_hash = str(state.get("api_hash") or "")
+    if not api_hash:
+        raise HTTPException(status_code=409, detail="API_HASH yo‘q. Yangi Premium ulash havolasini oling.")
+    fresh_state = {
+        "api_id": API_ID_DEFAULT,
+        "api_hash": api_hash,
+        "ui_token": token,
+        "purpose": "emoji",
+        "status": "credentials_ready",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await write_state(fresh_state, token)
+    return {"ok": True, "status": "credentials_ready", "login_required": True}
+
+
 @app.post("/ui/premium-emoji-sync")
 async def ui_premium_emoji_sync(authorization: str | None = Header(default=None)):
     token = await _require_ui(authorization)
