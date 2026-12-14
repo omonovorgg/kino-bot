@@ -1200,7 +1200,7 @@ async def premium_emoji_catalog(x_import_bridge_key: str | None = Header(default
             if not premium_map:
                 raise HTTPException(status_code=422, detail="Telegram akkauntingizdan animatsion Premium Custom Emoji topilmadi. Telegram sozlamalarida Premium emoji to‘plamlarini o‘rnating va qayta urinib ko‘ring.")
             letter_count = sum(1 for glyph in premium_map if len(glyph) == 1 and glyph.isalpha() and glyph.isascii())
-            digit_count = sum(1 for glyph in premium_map if re.fullmatch(r"[0-9](?:\uFE0F?\u20E3)?", glyph))
+            digit_count = sum(1 for glyph in premium_map if glyph and glyph[0] in "0123456789" and all(ord(char) in (0xFE0F, 0x20E3) for char in glyph[1:]))
             state["session"] = client.session.save()
             await write_state(state, token)
             stored = await bridge_request({"action": "store_emoji_map", "emoji_map": premium_map}, token)
