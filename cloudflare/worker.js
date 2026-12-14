@@ -488,11 +488,10 @@ async function premiumEmojiMarkup(env,markup){
  let map={};
  try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return markup;}
  const all=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||"")));
+ if(!all.length)return markup;
  const entries=all.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph)).sort((a,b)=>b[0].length-a[0].length);
- if(!entries.length)return markup;
  const result=JSON.parse(JSON.stringify(markup));
- const byGlyph=new Map(all);
- const digitIcons={};
+ const byGlyph=new Map(all),digitIcons={};
  for(const [glyph,id] of all){
   const m=glyph.match(/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u);
   if(m&&!digitIcons[m[1]])digitIcons[m[1]]=String(id);
@@ -532,27 +531,80 @@ async function premiumEmojiMarkup(env,markup){
   return null;
  };
  const stripLeading=s=>String(s||"").replace(/^\s*\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*\s*/u,"");
- const patch=button=>{
-  if(!button||typeof button!=="object"||typeof button.text!=="string")return;
+ const planButton=button=>{
+  if(!button||typeof button!=="object"||typeof button.text!=="string")return null;
   const original=button.text;
   const episode=original.match(/^▶️\s*(\d+)-qism$/i);
   if(episode){
-   const n=episode[1];
-   const id=byGlyph.get(n)||digitIcons[n]||(n.length===1?digitIcons[n]:null);
-   if(id){button.icon_custom_emoji_id=String(id);button.text="qism";return;}
+   const n=episode[1],id=byGlyph.get(n)||digitIcons[n]||(n.length===1?digitIcons[n]:null);
+   if(id)return {id:String(id),text:"qism"};
   }
   const selected=entries.find(([glyph])=>original.startsWith(glyph));
-  if(selected){button.icon_custom_emoji_id=String(selected[1]);button.text=original.slice(selected[0].length).replace(/^\s+/,"");return;}
-  const hasLeadingEmoji=/^\p{Extended_Pictographic}/u.test(original);
+  if(selected)return {id:String(selected[1]),text:original.slice(selected[0].length).replace(/^\s+/,"")};
   const glyph=semantic(original);
-  if(glyph){const id=byGlyph.get(glyph);if(id){button.icon_custom_emoji_id=String(id);button.text=stripLeading(original);return;}}
+  if(glyph&&byGlyph.has(glyph))return {id:String(byGlyph.get(glyph)),text:stripLeading(original)};
   const fallback=choose(["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔","🆓","💰","💸"]);
-  if(fallback){const id=byGlyph.get(fallback);if(id){button.icon_custom_emoji_id=String(id);button.text=stripLeading(original);}}
+  if(fallback)return {id:String(byGlyph.get(fallback)),text:stripLeading(original)};
+  return null;
  };
- for(const key of ["inline_keyboard","keyboard"]){
-  if(Array.isArray(result[key]))for(const row of result[key])if(Array.isArray(row))for(const button of row)patch(button);
+
+ // Reply-keyboard buttons send their text back as a new message.
+ // Keep a canonical alias for every stripped label and preserve ambiguous labels.
+ let aliases={};
+ try{aliases=JSON.parse((await appSetting(env,"premium_button_aliases"))||"{}")||{};}catch(_){aliases={};}
+ const replyButtons=[];
+ if(Array.isArray(result.keyboard)){
+  for(const row of result.keyboard)if(Array.isArray(row))for(const button of row){
+   const plan=planButton(button);
+   if(plan)replyButtons.push({button,original:button.text,plan});
+  }
+ }
+ const counts={};
+ for(const item of replyButtons){
+  if(item.plan.text!==item.original){
+   const key=item.plan.text;
+   counts[key]??=new Set();
+   counts[key].add(item.original);
+  }
+ }
+ let aliasesChanged=false;
+ for(const item of replyButtons){
+  item.button.icon_custom_emoji_id=item.plan.id;
+  if(item.plan.text===item.original)continue;
+  const key=item.plan.text,prior=aliases[key];
+  const ambiguous=(counts[key]&&counts[key].size>1)||(prior!==undefined&&prior!==null&&prior!==item.original)||prior===null;
+  if(ambiguous){
+   // Keep the original command text when two buttons would otherwise collide.
+   item.button.text=item.original;
+   if(aliases[key]!==null){aliases[key]=null;aliasesChanged=true;}
+  }else{
+   item.button.text=item.plan.text;
+   if(aliases[key]!==item.original){aliases[key]=item.original;aliasesChanged=true;}
+  }
+ }
+ if(aliasesChanged){
+  try{await setAppSetting(env,"premium_button_aliases",JSON.stringify(aliases));}catch(error){console.log("Premium button aliases save failed",String(error&&error.message||error));}
+ }
+
+ // Inline buttons use callback_data, so their labels can be shortened safely.
+ if(Array.isArray(result.inline_keyboard)){
+  for(const row of result.inline_keyboard)if(Array.isArray(row))for(const button of row){
+   const plan=planButton(button);
+   if(!plan)continue;
+   button.icon_custom_emoji_id=plan.id;
+   button.text=plan.text;
+  }
  }
  return result;
+}
+async function normalizePremiumButtonCommand(env,value){
+ const text=String(value==null?"":value).trim();
+ if(!text)return text;
+ try{
+  const aliases=JSON.parse((await appSetting(env,"premium_button_aliases"))||"{}")||{};
+  if(Object.prototype.hasOwnProperty.call(aliases,text))return typeof aliases[text]==="string"?aliases[text]:text;
+ }catch(_){}
+ return Object.prototype.hasOwnProperty.call(LEGACY_PREMIUM_BUTTON_ALIASES,text)?LEGACY_PREMIUM_BUTTON_ALIASES[text]:text;
 }
 async function reactToIncomingMessage(env,m){
  if(!m||!m.chat||m.chat.type==="channel"||!m.message_id||!m.from||m.from.is_bot)return false;
@@ -1125,7 +1177,8 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
 }
 
 
-async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
+const LEGACY_PREMIUM_BUTTON_ALIASES={"SERIAL TARTIBI QAYTA HISOBLANDI":"🔁 SERIAL TARTIBI QAYTA HISOBLANDI","SERIAL BAZASI TUZATILDI":"✅ SERIAL BAZASI TUZATILDI","Serial bazasi tuzatilmoqda: ":"🧹 Serial bazasi tuzatilmoqda: ","Kino import davom etmoqda: ":"📥 Kino import davom etmoqda: ","Kino qidirish":"🔎 Kino qidirish","Prime status":"⭐ Prime status","Kinolar ro'yxati":"📚 Kinolar ro'yxati","Instagramga qaytish":"📸 Instagramga qaytish","Kino buyurtma qilish":"🎬 Kino buyurtma qilish","Statistika":"📊 Statistika","Karta sozlamalari":"💳 Karta sozlamalari","Mening referralim":"🔗 Mening referralim","Kino importi":"📥 Kino importi","Premium emoji ulash":"✨ Premium emoji ulash","Xabar yuborish":"📨 Xabar yuborish","Aksiya / Narxlar":"🏷 Aksiya / Narxlar","Texnik":"🛠 Texnik","Balance":"💰 Balance","Kino +":"🎬 Kino +","1500 kino import / akkaunt":"📥 1500 kino import / akkaunt","Yangi kinolarni serverga yuklash":"🔄 Yangi kinolarni serverga yuklash","Serial bazasini tuzatish va davom ettirish":"🧹 Serial bazasini tuzatish va davom ettirish","Telegram akkauntni uzish":"🔐 Telegram akkauntni uzish","Admin panel":"⬅️ Admin panel","Free":"🆓 Free","Prime":"⭐ Prime","Bazaga saqlash":"✅ Bazaga saqlash","Bekor qilish":"❌ Bekor qilish","Barchaga xabar":"📨 Barchaga xabar","Kino qo'shish":"➕ Kino qo'shish","Kino tahrirlash":"✏️ Kino tahrirlash","Kino o'chirish":"🗑 Kino o'chirish","Orqaga":"⬅️ Orqaga","Karta qo'shish":"➕ Karta qo'shish","Kartani almashtirish":"🔄 Kartani almashtirish","Hozirgi kartani ko'rish":"👀 Hozirgi kartani ko'rish","Kartani o'chirish":"🗑 Kartani o'chirish","O'tkazib yuborish":"⏭ O'tkazib yuborish","Kanal qo'shish":"➕ Kanal qo'shish","Kanal o'chirish":"🗑 Kanal o'chirish","Kino serveri":"🗄 Kino serveri","Server kanal qo'shish / almashtirish":"📦 Server kanal qo'shish / almashtirish","Server holati":"📄 Server holati","Eski kinolarni arxivlash":"📤 Eski kinolarni arxivlash","Kanallarga qaytish":"⬅️ Kanallarga qaytish","Kod":"✏️ Kod","Nomi":"📝 Nomi","Video":"🎬 Video","Link":"🔗 Link","Kino turi":"⭐ Kino turi","Barcha userlar":"👥 Barcha userlar","Faqat Prime":"⭐ Faqat Prime","Oddiy userlar":"🆓 Oddiy userlar","Yuborish":"✅ Yuborish","Obuna bo'ldim":"✅ Obuna bo'ldim","Oldingi":"⬅️ Oldingi","Sahifa":"📄 Sahifa","Serial: ":"📺 Serial: ","Film: ":"🎬 Film: ","Bepul":"🆓 Bepul","Pulli":"💳 Pulli","Buyurtma narxini o‘zgartirish":"💵 Buyurtma narxini o‘zgartirish","Referral mukofotini o‘zgartirish":"🎁 Referral mukofotini o‘zgartirish","Minimal yechish summasini o‘zgartirish":"💸 Minimal yechish summasini o‘zgartirish","Standart narxlarni tiklash":"↩️ Standart narxlarni tiklash","Tasdiqlash":"✅ Tasdiqlash","Rad etish":"❌ Rad etish","Oddiy":"🆓 Oddiy","O'chirish":"✅ O'chirish","Yo'q":"❌ Yo'q","CSV eksport":"📤 CSV eksport","Server kanalni uzish":"🗑 Server kanalni uzish","Premium akkauntni xavfsiz ulash":"🔐 Premium akkauntni xavfsiz ulash","Xavfsiz ulanish va import":"🔐 Xavfsiz ulanish va import","Admin qo'shish":"➕ Admin qo'shish","Admin o'chirish":"🗑 Admin o'chirish","Pul yechish":"💸 Pul yechish","Yangilash":"🔄 Yangilash","Linkni olib tashlash":"🗑 Linkni olib tashlash","Tahrirlash menyusi":"⬅️ Tahrirlash menyusi","Kino boshqaruvi":"🎬 Kino boshqaruvi","Kanallar":"📢 Kanallar","Adminlar":"👥 Adminlar"};
+async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").trim();if(!u)return;t=await normalizePremiumButtonCommand(env,t);await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
  if(t==="/premium_emoji_sync"){
   if(!s||u.id!==2109569429)return send(env,id,"❌ Bu amal faqat super-admin uchun.");
   const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND purpose='emoji' AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
