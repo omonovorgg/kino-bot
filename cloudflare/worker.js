@@ -11,9 +11,23 @@ export default {
     const admin=await db1(env,"SELECT 1 ok FROM admins WHERE user_id=? AND lower(COALESCE(username,''))='omono_v'",[access.user_id]);
     if(!admin)return json({ok:false,reason:"admin_not_authorized"},403);
     const tokenPurpose=String(access.purpose||"import");
-    const emojiAllowedActions=["validate_token","get","set","delete","revoke_token"];
+    const emojiAllowedActions=["validate_token","get","set","delete","revoke_token","store_emoji_map"];
     if(tokenPurpose==="emoji"&&!emojiAllowedActions.includes(String(body.action||"")))return json({ok:false,reason:"emoji_token_scope_forbidden"},403);
     if(body.action==="validate_token")return json({ok:true,user_id:Number(access.user_id),purpose:tokenPurpose});
+    if(body.action==="store_emoji_map"){
+      if(tokenPurpose!=="emoji"||Number(access.user_id)!==2109569429)return json({ok:false,reason:"emoji_map_owner_only"},403);
+      const input=body.emoji_map&&typeof body.emoji_map==="object"?body.emoji_map:{};
+      const map={};
+      for(const [glyph,id] of Object.entries(input).slice(0,500)){
+        if(typeof glyph==="string"&&glyph.length>0&&glyph.length<=64&&/^\d+$/.test(String(id||"")))map[glyph]=String(id);
+      }
+      if(!Object.keys(map).length)return json({ok:false,reason:"empty_emoji_map"},400);
+      await dbRun(env,"INSERT INTO app_settings(key,value) VALUES('premium_emoji_map',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(map)]);
+      try{
+        await send(env,Number(access.user_id),"✅ <b>Premium dizayn ulandi!</b>\n\n🎞 Animatsion belgilar: <b>"+Object.keys(map).length+"</b>\n🔢 Narx va summalardagi raqamlar Premium emoji bilan chiqadi.\n✨ Tugmalar, admin panel va kino xabarlari ham mos ikonkalarga yangilandi.",{reply_markup:adminKb(true)});
+      }catch(error){console.log("Premium emoji success notification failed",String(error&&error.message||error));}
+      return json({ok:true,stored:Object.keys(map).length});
+    }
     if(body.action==="store_inspection"){
       const inspection=Array.isArray(body.inspection)?body.inspection:[];
       if(inspection.length>10)return json({ok:false,error:"Too many inspection records"},400);
