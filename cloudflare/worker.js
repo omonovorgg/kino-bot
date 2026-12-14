@@ -23,8 +23,10 @@ export default {
       }
       if(!Object.keys(map).length)return json({ok:false,reason:"empty_emoji_map"},400);
       await dbRun(env,"INSERT INTO app_settings(key,value) VALUES('premium_emoji_map',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(map)]);
+      const letterCount=Object.keys(map).filter(glyph=>/^[A-Za-z]$/.test(glyph)).length;
+      const digitCount=Object.keys(map).filter(glyph=>glyph&&/^[0-9]/.test(glyph)&&[...glyph].every(char=>/[0-9]/.test(char)||char.charCodeAt(0)===65039||char.charCodeAt(0)===8419)).length;
       try{
-        await send(env,Number(access.user_id),"✅ <b>Premium dizayn ulandi!</b>\n\n🎞 Animatsion belgilar: <b>"+Object.keys(map).length+"</b>\n🔢 Narx va summalardagi raqamlar Premium emoji bilan chiqadi.\n✨ Tugmalar, admin panel va kino xabarlari ham mos ikonkalarga yangilandi.",{reply_markup:adminKb(true)});
+        await send(env,Number(access.user_id),"✅ <b>Premium dizayn ulandi!</b>\n\n🎞 Animatsion belgilar: <b>"+Object.keys(map).length+"</b>\n🔤 Harf belgilar: "+letterCount+"/26\n🔢 Raqam belgilar: "+digitCount+"/10\n✨ Qisqa sarlavhalar, tugmalar va narxlar mos Premium belgilar bilan yangilandi.",{reply_markup:adminKb(true)});
       }catch(error){console.log("Premium emoji success notification failed",String(error&&error.message||error));}
       return json({ok:true,stored:Object.keys(map).length});
     }
