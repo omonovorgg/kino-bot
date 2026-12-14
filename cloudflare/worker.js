@@ -433,55 +433,45 @@ async function premiumEmojiHtml(env,value){
  let text=String(value==null?"":value),map={};
  try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return text;}
  const entries=Object.entries(map).filter(([glyph,id])=>glyph&&/^\d+$/.test(String(id||""))).sort((a,b)=>b[0].length-a[0].length);
+ if(!entries.length)return text;
+ const byGlyph=new Map(entries);
+ const fallbackGlyph=["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔"].find(glyph=>byGlyph.has(glyph));
+ const fallbackTag=fallbackGlyph?'<tg-emoji emoji-id="'+String(byGlyph.get(fallbackGlyph))+'">'+fallbackGlyph+'</tg-emoji>':"";
+ const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"]];
+ const transformOutsideTags=(input,transform)=>{
+  const parts=String(input).split(/(<[^>]+>)/g);let inCustom=false;
+  for(let i=0;i<parts.length;i++){
+   if(i%2===1){
+    if(/^<tg-emoji\b/i.test(parts[i]))inCustom=true;
+    else if(/^<\/tg-emoji\s*>/i.test(parts[i]))inCustom=false;
+    continue;
+   }
+   if(!inCustom)parts[i]=transform(parts[i]);
+  }
+  return parts.join("");
+ };
+ text=transformOutsideTags(text,segment=>{
+  for(const [from,to] of aliases)if(byGlyph.has(to))segment=segment.split(from).join(to);
+  return segment;
+ });
+ const keycapPattern="(?:[0-9](?:\\uFE0F)?\\u20E3)";
+ const pictographicPattern="(?:\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?)*)";
+ const emojiPattern=new RegExp(keycapPattern+"|"+pictographicPattern+"|\\p{Regional_Indicator}{2}","gu");
+ text=transformOutsideTags(text,segment=>segment.replace(emojiPattern,glyph=>{
+  const id=byGlyph.get(glyph);
+  if(id)return '<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
+  return fallbackTag||glyph;
+ }));
  const digits={};
  for(const [glyph,id] of entries){
   const match=glyph.match(/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u);
   if(match&&!digits[match[1]])digits[match[1]]={id:String(id),glyph};
  }
- const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph));
- const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"]];
- for(const [original,target] of aliases){
-  const id=map[target];
-  if(id)text=text.split(original).join('<tg-emoji emoji-id="'+String(id)+'">'+target+'</tg-emoji>');
- }
- const fallbackGlyph=["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔"].find(glyph=>map[glyph]);
- const fallbackTag=fallbackGlyph?'<tg-emoji emoji-id="'+String(map[fallbackGlyph])+'">'+fallbackGlyph+'</tg-emoji>':"";
-
- // First pass converts numeric text only; existing HTML/custom emoji tags are protected.
- let numberParts=text.split(/(<[^>]+>)/g),inside=false;
- for(let i=0;i<numberParts.length;i++){
-  if(i%2===1){
-   if(/^<tg-emoji\b/.test(numberParts[i]))inside=true;
-   else if(numberParts[i]==="</tg-emoji>")inside=false;
-   continue;
-  }
-  if(inside)continue;
-  numberParts[i]=numberParts[i].replace(/\d+/g,run=>[...run].map(d=>{
-   const item=digits[d];
-   return item?'<tg-emoji emoji-id="'+item.id+'">'+item.glyph+'</tg-emoji>':d;
-  }).join(""));
- }
- text=numberParts.join("");
-
- // Second pass converts known and fallback emoji without touching IDs or digits.
- const parts=text.split(/(<[^>]+>)/g);
- inside=false;
- for(let i=0;i<parts.length;i++){
-  if(i%2===1){
-   if(/^<tg-emoji\b/.test(parts[i]))inside=true;
-   else if(parts[i]==="</tg-emoji>")inside=false;
-   continue;
-  }
-  if(inside)continue;
-  let segment=parts[i];
-  for(const [glyph,id] of regular){
-   const tag='<tg-emoji emoji-id="'+String(id)+'">'+glyph+'</tg-emoji>';
-   segment=segment.split(glyph).join(tag);
-  }
-  if(fallbackTag)segment=segment.replace(/\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*|\p{Regional_Indicator}{2}/gu,fallbackTag);
-  parts[i]=segment;
- }
- return parts.join("");
+ text=transformOutsideTags(text,segment=>segment.replace(/\d+/g,run=>[...run].map(d=>{
+  const item=digits[d];
+  return item?'<tg-emoji emoji-id="'+item.id+'">'+item.glyph+'</tg-emoji>':d;
+ }).join("")));
+ return text;
 }
 async function premiumEmojiMarkup(env,markup,chatId){
  if(!markup||typeof markup!=="object")return markup;
