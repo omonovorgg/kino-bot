@@ -439,6 +439,11 @@ async function premiumEmojiHtml(env,value){
   if(match&&!digits[match[1]])digits[match[1]]={id:String(id),glyph};
  }
  const regular=entries.filter(([glyph])=>!/^([0-9])(?:\uFE0F)?(?:\u20E3)?$/u.test(glyph));
+ const aliases=[["👨‍💻","✨"],["🔎","🎬"],["🔍","🎬"],["📚","🍿"],["⭐","⭐️"],["📸","📹"],["📷","📹"],["📊","📔"],["📈","📔"],["📢","📹"],["🔗","✨"],["📥","📹"],["⬇️","📹"],["🗄️","📹"],["📺","🎥"],["▶️","🎥"],["➕","✨"],["✏️","🎥"],["📝","📔"],["🗑️","⚪"],["❌","⚪"],["⬅️","⚪"],["↩️","⚪"],["✅","✨"],["🎁","✨"],["💵","💰"],["💳","💰"],["🛒","🍿"],["📽️","🎥"],["⚙️","✨"]];
+ for(const [original,target] of aliases){
+  const id=map[target];
+  if(id)text=text.split(original).join('<tg-emoji emoji-id="'+String(id)+'">'+target+'</tg-emoji>');
+ }
  const parts=text.split(/(<[^>]+>)/g);
  for(let i=0;i<parts.length;i+=2){
   let segment=parts[i];
@@ -472,36 +477,37 @@ async function premiumEmojiMarkup(env,markup){
  const semantic=(label)=>{
   const t=String(label||"").toLowerCase();
   const groups=[
-   [/kino qidir|qidirish|search/,["🔎","🔍","🎬","📽️"]],
-   [/kinolar ro.?yxati|katalog|catalog|ro.?yxat/,["📚","🎬","🎞️"]],
-   [/prime|obuna|tarif/,["⭐","💎","👑"]],
-   [/instagram|kamera/,["📸","📷"]],
-   [/buyurtma|order/,["🎬","🛒","🍿"]],
-   [/admin|boshqaruv/,["👨‍💻","🛠️","⚙️","👑"]],
-   [/statistika|statistic/,["📊","📈"]],
-   [/balance|balans/,["💰","💵"]],
-   [/kanal/,["📢","📡"]],
-   [/karta|card|to.?lov/,["💳","💰"]],
-   [/referral|taklif/,["🔗","🎁"]],
-   [/import|yuklash|download/,["📥","⬇️","📦"]],
-   [/server|arxiv/,["🗄️","💾"]],
-   [/serial|qism|episode/,["📺","▶️","🎞️"]],
-   [/qo.?shish|add/,["➕","✅"]],
-   [/tahrirlash|edit/,["✏️","📝"]],
-   [/o.?chirish|delete/,["🗑️","❌"]],
-   [/orqaga|oldingi|back/,["⬅️","↩️"]],
-   [/bekor|cancel/,["❌","🛑"]],
-   [/tasdiq|saqlash|save|done/,["✅","💾"]],
-   [/bepul|free/,["🆓","🎁"]],
-   [/pulli|paid/,["💳","💰"]],
-   [/keyingi|next/,["➡️","⏭️"]],
-   [/sahifa|page/,["📄","📃"]],
-   [/login|akkaunt|ulash/,["🔐","👤"]],
-   [/xush kelib|welcome/,["🎬","👋","✨"]]
+   [/kino qidir|qidirish|search/,["🎬","🍿","🎥"]],
+   [/kinolar ro.?yxati|katalog|catalog|ro.?yxat/,["🍿","📔","🎬"]],
+   [/prime|obuna|tarif/,["⭐️","💎","✨"]],
+   [/instagram|kamera/,["📹","🎥"]],
+   [/buyurtma|order/,["🎬","🍿","💎"]],
+   [/admin|boshqaruv/,["✨","🎬","📹"]],
+   [/statistika|statistic/,["📔","💰","💸"]],
+   [/balance|balans/,["💰","💸"]],
+   [/kanal/,["📹","🎥"]],
+   [/karta|card|to.?lov/,["💸","💰"]],
+   [/referral|taklif/,["✨","💎"]],
+   [/import|yuklash|download/,["📹","🎥","🎬"]],
+   [/server|arxiv/,["📹","🎥"]],
+   [/serial|qism|episode/,["🎥","🎬","🍿"]],
+   [/qo.?shish|add/,["✨","💎"]],
+   [/tahrirlash|edit/,["🎥","📔"]],
+   [/o.?chirish|delete/,["⚪","💤"]],
+   [/orqaga|oldingi|back/,["⚪","✨"]],
+   [/bekor|cancel/,["⚪","💤"]],
+   [/tasdiq|saqlash|save|done/,["✨","💎"]],
+   [/bepul|free/,["🆓","✨"]],
+   [/pulli|paid/,["💰","💸"]],
+   [/keyingi|next/,["🍿","✨"]],
+   [/sahifa|page/,["📔","✨"]],
+   [/login|akkaunt|ulash/,["💎","✨"]],
+   [/xush kelib|welcome/,["🎬","✨"]]
   ];
   for(const [pattern,options] of groups)if(pattern.test(t)){const found=choose(options);if(found)return found;}
   return null;
  };
+ const stripLeading=s=>String(s||"").replace(/^\s*\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*\s*/u,"");
  const patch=button=>{
   if(!button||typeof button!=="object"||typeof button.text!=="string")return;
   const original=button.text;
@@ -515,7 +521,9 @@ async function premiumEmojiMarkup(env,markup){
   if(selected){button.icon_custom_emoji_id=String(selected[1]);button.text=original.slice(selected[0].length).replace(/^\s+/,"");return;}
   const hasLeadingEmoji=/^\p{Extended_Pictographic}/u.test(original);
   const glyph=semantic(original);
-  if(glyph){const id=byGlyph.get(glyph);if(id){button.icon_custom_emoji_id=String(id);if(!hasLeadingEmoji)button.text=original;}}
+  if(glyph){const id=byGlyph.get(glyph);if(id){button.icon_custom_emoji_id=String(id);button.text=stripLeading(original);return;}}
+  const fallback=choose(["✨","🎬","💎","🍿","🎥","📹","⚪","💤","📔","🆓","💰","💸"]);
+  if(fallback){const id=byGlyph.get(fallback);if(id){button.icon_custom_emoji_id=String(id);button.text=stripLeading(original);}}
  };
  for(const key of ["inline_keyboard","keyboard"]){
   if(Array.isArray(result[key]))for(const row of result[key])if(Array.isArray(row))for(const button of row)patch(button);
