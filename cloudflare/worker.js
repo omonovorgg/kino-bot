@@ -1592,9 +1592,8 @@ async function handleCb(env,q){const u=q.from,id=q.message?q.message.chat.id:u.i
    if(p.status!=="pending")return cb(env,q.id,"To‘lov allaqachon ko‘rilgan",true);
    const upd=await dbRun(env,"UPDATE payments SET status='fake',decided_at=? WHERE id=? AND status='pending'",[now(),pid]);
    if(!upd.meta||upd.meta.changes!==1)return cb(env,q.id,"To‘lov allaqachon ko‘rilgan",true);
-   const old=await db1(env,"SELECT strike_count FROM fake_receipt_strikes WHERE user_id=?",[p.user_id]);
-   const count=Number(old&&old.strike_count||0)+1;
-   await dbRun(env,"INSERT INTO fake_receipt_strikes(user_id,strike_count,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET strike_count=excluded.strike_count,updated_at=excluded.updated_at",[p.user_id,count,now()]);
+   const strike=await db1(env,"INSERT INTO fake_receipt_strikes(user_id,strike_count,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET strike_count=fake_receipt_strikes.strike_count+1,updated_at=excluded.updated_at RETURNING strike_count",[p.user_id,now()]);
+   const count=Number(strike&&strike.strike_count||1);
    if(count<2){
     await cb(env,q.id,"Fake chek qayd etildi · 1/2",true);
     try{await send(env,p.user_id,"⚠️ <b>FAKE CHEK BO‘YICHA OGOHLANTIRISH</b>\n\nAdmin yuborgan chekingizni soxta yoki tahrirlangan deb tasdiqladi. Bu birinchi ogohlantirish. Takrorlansa, botdan bloklanasiz.");}catch(_){}
