@@ -483,7 +483,7 @@ async function premiumEmojiHtml(env,value){
  }
  return parts.join("");
 }
-async function premiumEmojiMarkup(env,markup){
+async function premiumEmojiMarkup(env,markup,chatId){
  if(!markup||typeof markup!=="object")return markup;
  let map={};
  try{map=JSON.parse((await appSetting(env,"premium_emoji_map"))||"{}")||{};}catch(_){return markup;}
@@ -550,8 +550,9 @@ async function premiumEmojiMarkup(env,markup){
 
  // Reply-keyboard buttons send their text back as a new message.
  // Keep a canonical alias for every stripped label and preserve ambiguous labels.
+ const aliasKey=chatId!==undefined&&chatId!==null?"premium_button_aliases:"+String(chatId):"premium_button_aliases";
  let aliases={};
- try{aliases=JSON.parse((await appSetting(env,"premium_button_aliases"))||"{}")||{};}catch(_){aliases={};}
+ try{aliases=JSON.parse((await appSetting(env,aliasKey))||"{}")||{};}catch(_){aliases={};}
  const replyButtons=[];
  if(Array.isArray(result.keyboard)){
   for(const row of result.keyboard)if(Array.isArray(row))for(const button of row){
@@ -583,7 +584,7 @@ async function premiumEmojiMarkup(env,markup){
   }
  }
  if(aliasesChanged){
-  try{await setAppSetting(env,"premium_button_aliases",JSON.stringify(aliases));}catch(error){console.log("Premium button aliases save failed",String(error&&error.message||error));}
+  try{await setAppSetting(env,aliasKey,JSON.stringify(aliases));}catch(error){console.log("Premium button aliases save failed",String(error&&error.message||error));}
  }
 
  // Inline buttons use callback_data, so their labels can be shortened safely.
@@ -597,11 +598,12 @@ async function premiumEmojiMarkup(env,markup){
  }
  return result;
 }
-async function normalizePremiumButtonCommand(env,value){
+async function normalizePremiumButtonCommand(env,value,chatId){
  const text=String(value==null?"":value).trim();
  if(!text)return text;
  try{
-  const aliases=JSON.parse((await appSetting(env,"premium_button_aliases"))||"{}")||{};
+  const aliasKey=chatId!==undefined&&chatId!==null?"premium_button_aliases:"+String(chatId):"premium_button_aliases";
+  const aliases=JSON.parse((await appSetting(env,aliasKey))||"{}")||{};
   if(Object.prototype.hasOwnProperty.call(aliases,text))return typeof aliases[text]==="string"?aliases[text]:text;
  }catch(_){}
  return Object.prototype.hasOwnProperty.call(LEGACY_PREMIUM_BUTTON_ALIASES,text)?LEGACY_PREMIUM_BUTTON_ALIASES[text]:text;
@@ -659,7 +661,7 @@ async function api(env,m,p){
   if(typeof payload.text==="string")payload.text=await premiumEmojiHtml(env,payload.text);
   if(typeof payload.caption==="string")payload.caption=await premiumEmojiHtml(env,payload.caption);
  }
- if(payload.reply_markup)payload.reply_markup=await premiumEmojiMarkup(env,payload.reply_markup);
+ if(payload.reply_markup)payload.reply_markup=await premiumEmojiMarkup(env,payload.reply_markup,payload.chat_id);
  const r=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+m,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
  const j=await r.json();if(!r.ok||!j.ok)throw new Error("Telegram "+m+": "+(j.description||r.status));return j.result;
 }
@@ -1178,7 +1180,7 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
 
 
 const LEGACY_PREMIUM_BUTTON_ALIASES={"SERIAL TARTIBI QAYTA HISOBLANDI":"🔁 SERIAL TARTIBI QAYTA HISOBLANDI","SERIAL BAZASI TUZATILDI":"✅ SERIAL BAZASI TUZATILDI","Serial bazasi tuzatilmoqda: ":"🧹 Serial bazasi tuzatilmoqda: ","Kino import davom etmoqda: ":"📥 Kino import davom etmoqda: ","Kino qidirish":"🔎 Kino qidirish","Prime status":"⭐ Prime status","Kinolar ro'yxati":"📚 Kinolar ro'yxati","Instagramga qaytish":"📸 Instagramga qaytish","Kino buyurtma qilish":"🎬 Kino buyurtma qilish","Statistika":"📊 Statistika","Karta sozlamalari":"💳 Karta sozlamalari","Mening referralim":"🔗 Mening referralim","Kino importi":"📥 Kino importi","Premium emoji ulash":"✨ Premium emoji ulash","Xabar yuborish":"📨 Xabar yuborish","Aksiya / Narxlar":"🏷 Aksiya / Narxlar","Texnik":"🛠 Texnik","Balance":"💰 Balance","Kino +":"🎬 Kino +","1500 kino import / akkaunt":"📥 1500 kino import / akkaunt","Yangi kinolarni serverga yuklash":"🔄 Yangi kinolarni serverga yuklash","Serial bazasini tuzatish va davom ettirish":"🧹 Serial bazasini tuzatish va davom ettirish","Telegram akkauntni uzish":"🔐 Telegram akkauntni uzish","Admin panel":"⬅️ Admin panel","Free":"🆓 Free","Prime":"⭐ Prime","Bazaga saqlash":"✅ Bazaga saqlash","Bekor qilish":"❌ Bekor qilish","Barchaga xabar":"📨 Barchaga xabar","Kino qo'shish":"➕ Kino qo'shish","Kino tahrirlash":"✏️ Kino tahrirlash","Kino o'chirish":"🗑 Kino o'chirish","Orqaga":"⬅️ Orqaga","Karta qo'shish":"➕ Karta qo'shish","Kartani almashtirish":"🔄 Kartani almashtirish","Hozirgi kartani ko'rish":"👀 Hozirgi kartani ko'rish","Kartani o'chirish":"🗑 Kartani o'chirish","O'tkazib yuborish":"⏭ O'tkazib yuborish","Kanal qo'shish":"➕ Kanal qo'shish","Kanal o'chirish":"🗑 Kanal o'chirish","Kino serveri":"🗄 Kino serveri","Server kanal qo'shish / almashtirish":"📦 Server kanal qo'shish / almashtirish","Server holati":"📄 Server holati","Eski kinolarni arxivlash":"📤 Eski kinolarni arxivlash","Kanallarga qaytish":"⬅️ Kanallarga qaytish","Kod":"✏️ Kod","Nomi":"📝 Nomi","Video":"🎬 Video","Link":"🔗 Link","Kino turi":"⭐ Kino turi","Barcha userlar":"👥 Barcha userlar","Faqat Prime":"⭐ Faqat Prime","Oddiy userlar":"🆓 Oddiy userlar","Yuborish":"✅ Yuborish","Obuna bo'ldim":"✅ Obuna bo'ldim","Oldingi":"⬅️ Oldingi","Sahifa":"📄 Sahifa","Serial: ":"📺 Serial: ","Film: ":"🎬 Film: ","Bepul":"🆓 Bepul","Pulli":"💳 Pulli","Buyurtma narxini o‘zgartirish":"💵 Buyurtma narxini o‘zgartirish","Referral mukofotini o‘zgartirish":"🎁 Referral mukofotini o‘zgartirish","Minimal yechish summasini o‘zgartirish":"💸 Minimal yechish summasini o‘zgartirish","Standart narxlarni tiklash":"↩️ Standart narxlarni tiklash","Tasdiqlash":"✅ Tasdiqlash","Rad etish":"❌ Rad etish","Oddiy":"🆓 Oddiy","O'chirish":"✅ O'chirish","Yo'q":"❌ Yo'q","CSV eksport":"📤 CSV eksport","Server kanalni uzish":"🗑 Server kanalni uzish","Premium akkauntni xavfsiz ulash":"🔐 Premium akkauntni xavfsiz ulash","Xavfsiz ulanish va import":"🔐 Xavfsiz ulanish va import","Admin qo'shish":"➕ Admin qo'shish","Admin o'chirish":"🗑 Admin o'chirish","Pul yechish":"💸 Pul yechish","Yangilash":"🔄 Yangilash","Linkni olib tashlash":"🗑 Linkni olib tashlash","Tahrirlash menyusi":"⬅️ Tahrirlash menyusi","Kino boshqaruvi":"🎬 Kino boshqaruvi","Kanallar":"📢 Kanallar","Adminlar":"👥 Adminlar"};
-async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").trim();if(!u)return;t=await normalizePremiumButtonCommand(env,t);await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
+async function handleMsg(env,m){const u=m.from,id=m.chat.id;let t=(m.text||"").trim();if(!u)return;t=await normalizePremiumButtonCommand(env,t,id);await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
  if(t==="/premium_emoji_sync"){
   if(!s||u.id!==2109569429)return send(env,id,"❌ Bu amal faqat super-admin uchun.");
   const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND purpose='emoji' AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
