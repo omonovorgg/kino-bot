@@ -210,6 +210,13 @@ def init_db():
             updated_at TEXT NOT NULL
         )
     """)
+    DB.execute("""
+        CREATE TABLE IF NOT EXISTS custom_emoji_settings (
+            setting_key TEXT PRIMARY KEY,
+            custom_emoji_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
     defaults = [
         ("7", "7 kun", 7000, 7),
         ("1oy", "1 oy", 20000, 30),
@@ -354,32 +361,350 @@ def prime_until_text(value):
         return value
 
 
+
+# =========================================================
+# PREMIUM EMOJI SETTINGS
+# Each setting is stored independently in PostgreSQL.
+# =========================================================
+BUTTON_EMOJI_GROUPS = {
+    "main": ("👤 Asosiy menyu", [
+        ("menu_search", "🔎 Kino qidirish"),
+        ("menu_prime", "⭐ Prime status"),
+        ("menu_movies", "📚 Kinolar ro'yxati"),
+        ("menu_instagram", "📸 Instagramga qaytish"),
+        ("menu_order", "🎬 Kino buyurtma qilish"),
+        ("menu_ads", "🤝 Reklama xizmati"),
+        ("back", "⬅️ Orqaga"),
+        ("cancel", "❌ Bekor qilish"),
+    ]),
+    "admin": ("🛠 Admin panel", [
+        ("admin_movie_manage", "🎬 Kino boshqaruvi"),
+        ("admin_stats", "📊 Statistika"),
+        ("admin_payments", "💰 To'lovlar"),
+        ("admin_card_settings", "💳 Karta sozlamalari"),
+        ("admin_channels", "📢 Kanallar"),
+        ("admin_referral", "🔗 Mening referralim"),
+        ("admin_broadcast", "📨 Foydalanuvchilarga xabar"),
+        ("admin_pricing", "🏷 Aksiya / Narxlar"),
+        ("admin_admins", "👥 Adminlar"),
+        ("admin_technical", "🛠 Texnik"),
+        ("premium_settings", "🎨 Premium emoji"),
+        ("admin_back", "⬅️ Admin panel"),
+    ]),
+    "movies": ("🎬 Kino boshqaruvi", [
+        ("movie_add", "➕ Kino qo'shish"),
+        ("movie_edit", "✏️ Kino tahrirlash"),
+        ("movie_delete", "🗑 Kino o'chirish"),
+        ("movie_list", "📚 Kinolar"),
+        ("movie_search", "🔎 Kino qidirish"),
+        ("movie_edit_code", "✏️ Kod"),
+        ("movie_edit_title", "📝 Nomi"),
+        ("movie_edit_video", "🎬 Video"),
+        ("movie_edit_link", "🔗 Link"),
+        ("movie_edit_type", "⭐ Kino turi"),
+        ("movie_edit_back", "⬅️ Kino boshqaruvi"),
+        ("movie_delete_yes", "✅ Ha, o'chirish"),
+        ("movie_delete_no", "❌ Yo'q"),
+        ("movie_skip", "⏭ O'tkazib yuborish"),
+        ("movie_link_remove", "🗑 Linkni olib tashlash"),
+        ("movie_search_result", "🎞 Kino qidiruv natijasi (dinamik tugma)"),
+    ]),
+    "accounts": ("💳 Karta, admin va kanallar", [
+        ("card_add", "➕ Karta qo'shish"),
+        ("card_replace", "🔄 Kartani almashtirish"),
+        ("card_view", "👀 Hozirgi kartani ko'rish"),
+        ("card_delete", "🗑 Kartani o'chirish"),
+        ("admin_add", "➕ Admin qo'shish"),
+        ("admin_delete", "🗑 Admin o'chirish"),
+        ("admin_list", "📋 Adminlar"),
+        ("channel_add", "➕ Kanal qo'shish"),
+        ("channel_delete", "🗑 Kanal o'chirish"),
+        ("channel_list", "📋 Kanallar"),
+    ]),
+    "prime": ("⭐ Prime va to'lovlar", [
+        ("prime_plan", "⭐ Prime tarifi (barcha tarif tugmalari)"),
+        ("pricing_plan", "🏷 Narx tarifi (barcha narx tugmalari)"),
+        ("price_reset", "↩️ Standart narxlarga qaytarish"),
+        ("movie_type_regular", "🆓 Oddiy kino"),
+        ("movie_type_prime", "⭐ Faqat Prime"),
+        ("movie_edit_type_regular", "🆓 Oddiy kino (kino tahrirlash)"),
+        ("movie_edit_type_prime", "⭐ Faqat Prime (kino tahrirlash)"),
+        ("payment_approve", "✅ To'lovni tasdiqlash"),
+        ("payment_reject", "❌ To'lovni rad etish"),
+    ]),
+    "other": ("🔘 Qolgan inline tugmalar", [
+        ("subscription_channel", "📢 Kanalga o'tish"),
+        ("subscription_check", "✅ Obuna bo'ldim"),
+        ("instagram_open", "📸 Instagramga o'tish"),
+        ("movies_previous", "⬅️ Kinolar — oldingi sahifa"),
+        ("movies_counter", "1/10 — sahifa raqami"),
+        ("movies_next", "➡️ Kinolar — keyingi sahifa"),
+        ("broadcast_all", "👥 Barcha userlar"),
+        ("broadcast_prime", "⭐ Faqat Prime (xabar yuborish)"),
+        ("broadcast_regular", "🆓 Oddiy userlar"),
+        ("broadcast_send", "✅ Yuborish"),
+        ("broadcast_cancel", "❌ Bekor qilish (xabar yuborish)"),
+        ("tech_export", "📤 CSV eksport"),
+        ("emoji_delete", "🧹 Emoji o'chirish"),
+    ]),
+}
+
+BUTTON_EMOJI_LABEL_KEYS = {}
+BUTTON_EMOJI_KEY_LABELS = {}
+for _group_title, _group_items in BUTTON_EMOJI_GROUPS.values():
+    for _key, _label in _group_items:
+        BUTTON_EMOJI_KEY_LABELS[_key] = _label
+        if _key not in {
+            "movie_search_result", "prime_plan", "pricing_plan",
+            "movies_previous", "movies_counter", "movies_next",
+            "payment_approve", "payment_reject",
+        }:
+            BUTTON_EMOJI_LABEL_KEYS.setdefault(_label, _key)
+
+
+def get_custom_emoji_id(setting_key):
+    row = DB.execute(
+        "SELECT custom_emoji_id FROM custom_emoji_settings WHERE setting_key=?",
+        (setting_key,)
+    ).fetchone()
+    return row["custom_emoji_id"] if row else None
+
+
+def save_custom_emoji(setting_key, custom_emoji_id):
+    DB.execute("""
+        INSERT INTO custom_emoji_settings(setting_key, custom_emoji_id, updated_at)
+        VALUES(?, ?, ?)
+        ON CONFLICT(setting_key) DO UPDATE SET
+            custom_emoji_id=excluded.custom_emoji_id,
+            updated_at=excluded.updated_at
+    """, (setting_key, custom_emoji_id, now()))
+    DB.commit()
+
+
+def remove_custom_emoji(setting_key):
+    DB.execute("DELETE FROM custom_emoji_settings WHERE setting_key=?", (setting_key,))
+    DB.commit()
+
+
+def button_emoji_setting_key(button):
+    callback_data = getattr(button, "callback_data", None) or ""
+    button_text = getattr(button, "text", "") or ""
+
+    if callback_data.startswith("pem:pick:"):
+        return "btn_" + callback_data.split(":", 2)[2]
+    if callback_data.startswith("pem:digit:"):
+        return "digit_" + callback_data.rsplit(":", 1)[1]
+    if callback_data.startswith("pem:letter:"):
+        return "letter_" + callback_data.rsplit(":", 1)[1]
+
+    if callback_data.startswith("movie_result:"):
+        return "btn_movie_search_result"
+    if callback_data.startswith("prime:"):
+        return "btn_prime_plan"
+    if callback_data.startswith("price:") and callback_data != "price:reset":
+        return "btn_pricing_plan"
+    if callback_data.startswith("pay:approve:"):
+        return "btn_payment_approve"
+    if callback_data.startswith("pay:reject:"):
+        return "btn_payment_reject"
+    if callback_data.startswith("movie_delete:yes:"):
+        return "btn_movie_delete_yes"
+    if callback_data == "movie_delete:no":
+        return "btn_movie_delete_no"
+    if callback_data == "movie_edit:code":
+        return "btn_movie_edit_code"
+    if callback_data == "movie_edit:title":
+        return "btn_movie_edit_title"
+    if callback_data == "movie_edit:video":
+        return "btn_movie_edit_video"
+    if callback_data == "movie_edit:link":
+        return "btn_movie_edit_link"
+    if callback_data == "movie_edit:type":
+        return "btn_movie_edit_type"
+    if callback_data == "movie_edit:back":
+        return "btn_movie_edit_back"
+    if callback_data == "movie_edit:link_remove":
+        return "btn_movie_link_remove"
+    if callback_data == "movie_edit:return_menu":
+        return "btn_back"
+    if callback_data == "movie_type:0":
+        return "btn_movie_type_regular"
+    if callback_data == "movie_type:1":
+        return "btn_movie_type_prime"
+    if callback_data == "movie_edit:type:0":
+        return "btn_movie_edit_type_regular"
+    if callback_data == "movie_edit:type:1":
+        return "btn_movie_edit_type_prime"
+    if callback_data == "broadcast_target:all":
+        return "btn_broadcast_all"
+    if callback_data == "broadcast_target:prime":
+        return "btn_broadcast_prime"
+    if callback_data == "broadcast_target:regular":
+        return "btn_broadcast_regular"
+    if callback_data == "broadcast:send":
+        return "btn_broadcast_send"
+    if callback_data == "broadcast:cancel":
+        return "btn_broadcast_cancel"
+    if callback_data == "subscription_check":
+        return "btn_subscription_check"
+    if callback_data == "price:reset":
+        return "btn_price_reset"
+    if callback_data == "tech:export":
+        return "btn_tech_export"
+    if callback_data.startswith("umovies:"):
+        if button_text == "⬅️":
+            return "btn_movies_previous"
+        if button_text == "➡️":
+            return "btn_movies_next"
+        return "btn_movies_counter"
+
+    label_key = BUTTON_EMOJI_LABEL_KEYS.get(button_text)
+    return "btn_" + label_key if label_key else None
+
+
+def apply_custom_button_emojis(markup):
+    if markup is None:
+        return markup
+    rows = getattr(markup, "keyboard", None)
+    if rows is None:
+        rows = getattr(markup, "inline_keyboard", None)
+    if rows is None:
+        return markup
+
+    for row in rows:
+        for button in row:
+            setting_key = button_emoji_setting_key(button)
+            if setting_key:
+                button.icon_custom_emoji_id = get_custom_emoji_id(setting_key)
+    return markup
+
+
+def premium_character_html(kind, character):
+    setting_key = f"{kind}_{character}"
+    custom_id = get_custom_emoji_id(setting_key)
+    if custom_id:
+        return f'<tg-emoji emoji-id="{escape(custom_id, quote=True)}">{escape(character)}</tg-emoji>'
+    return escape(character)
+
+
+def format_premium_code(value):
+    parts = []
+    for character in str(value):
+        if character.isdigit():
+            parts.append(premium_character_html("digit", character))
+        elif character.upper() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            parts.append(premium_character_html("letter", character.upper()))
+        else:
+            parts.append(escape(character))
+    return "".join(parts)
+
+
+def premium_emoji_home_keyboard():
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="🔢 Sonlar uchun emoji (0–9)", callback_data="pem:digits"),
+        InlineKeyboardButton(text="🔤 Harflar uchun emoji (A–Z)", callback_data="pem:letters"),
+    )
+    builder.row(InlineKeyboardButton(text="🎛 Menyu va boshqa tugmalar", callback_data="pem:groups"))
+    builder.row(InlineKeyboardButton(text="📋 O'rnatilgan emoji ro'yxati", callback_data="pem:list"))
+    builder.row(InlineKeyboardButton(text="⬅️ Admin panel", callback_data="pem:admin"))
+    return apply_custom_button_emojis(builder.as_markup())
+
+
+def premium_character_keyboard(kind):
+    characters = "0123456789" if kind == "digit" else "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    builder = InlineKeyboardBuilder()
+    for start in range(0, len(characters), 5):
+        row = [
+            InlineKeyboardButton(text=character, callback_data=f"pem:{kind}:{character}")
+            for character in characters[start:start + 5]
+        ]
+        builder.row(*row)
+    builder.row(InlineKeyboardButton(text="⬅️ Premium emoji menyusi", callback_data="pem:home"))
+    return apply_custom_button_emojis(builder.as_markup())
+
+
+def premium_button_groups_keyboard():
+    builder = InlineKeyboardBuilder()
+    for group_key, (title, _items) in BUTTON_EMOJI_GROUPS.items():
+        builder.row(InlineKeyboardButton(text=title, callback_data=f"pem:group:{group_key}"))
+    builder.row(InlineKeyboardButton(text="⬅️ Premium emoji menyusi", callback_data="pem:home"))
+    return apply_custom_button_emojis(builder.as_markup())
+
+
+def premium_button_picker_keyboard(group_key):
+    builder = InlineKeyboardBuilder()
+    _title, items = BUTTON_EMOJI_GROUPS[group_key]
+    for button_key, label in items:
+        builder.row(InlineKeyboardButton(text=label, callback_data=f"pem:pick:{button_key}"))
+    builder.row(InlineKeyboardButton(text="⬅️ Tugmalar bo'limi", callback_data="pem:groups"))
+    builder.row(InlineKeyboardButton(text="⬅️ Premium emoji menyusi", callback_data="pem:home"))
+    return apply_custom_button_emojis(builder.as_markup())
+
+
+def premium_emoji_prompt_keyboard():
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🧹 Emoji o'chirish")],
+            [KeyboardButton(text="⬅️ Orqaga"), KeyboardButton(text="❌ Bekor qilish")],
+        ],
+        resize_keyboard=True
+    ))
+
+
+def extract_custom_emoji_id(message):
+    sticker = getattr(message, "sticker", None)
+    sticker_custom_id = getattr(sticker, "custom_emoji_id", None) if sticker else None
+    if sticker_custom_id:
+        return sticker_custom_id
+
+    entities = list(getattr(message, "entities", None) or [])
+    entities += list(getattr(message, "caption_entities", None) or [])
+    custom_ids = []
+    for entity in entities:
+        entity_type = getattr(entity, "type", None)
+        entity_type = getattr(entity_type, "value", entity_type)
+        if entity_type == "custom_emoji" and getattr(entity, "custom_emoji_id", None):
+            custom_ids.append(entity.custom_emoji_id)
+    return custom_ids[0] if len(custom_ids) == 1 else None
+
+
+def custom_emoji_setting_title(setting_key):
+    if setting_key.startswith("digit_"):
+        return f"Raqam {setting_key.split('_', 1)[1]}"
+    if setting_key.startswith("letter_"):
+        return f"Harfi {setting_key.split('_', 1)[1]}"
+    if setting_key.startswith("btn_"):
+        return BUTTON_EMOJI_KEY_LABELS.get(setting_key[4:], setting_key[4:])
+    return setting_key
+
+
 def main_menu():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="🔎 Kino qidirish")],
         [KeyboardButton(text="⭐ Prime status"), KeyboardButton(text="📚 Kinolar ro'yxati")],
         [KeyboardButton(text="📸 Instagramga qaytish"), KeyboardButton(text="🎬 Kino buyurtma qilish")],
         [KeyboardButton(text="🤝 Reklama xizmati")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def back_cancel():
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Orqaga"), KeyboardButton(text="❌ Bekor qilish")]], resize_keyboard=True)
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Orqaga"), KeyboardButton(text="❌ Bekor qilish")]], resize_keyboard=True))
 
 def movie_media_keyboard():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="⏭ O'tkazib yuborish")],
         [KeyboardButton(text="⬅️ Orqaga"), KeyboardButton(text="❌ Bekor qilish")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def movie_management_menu():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="➕ Kino qo'shish"), KeyboardButton(text="✏️ Kino tahrirlash")],
         [KeyboardButton(text="🗑 Kino o'chirish"), KeyboardButton(text="📚 Kinolar")],
         [KeyboardButton(text="🔎 Kino qidirish")],
         [KeyboardButton(text="⬅️ Admin panel")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def admin_menu(user):
@@ -394,8 +719,9 @@ def admin_menu(user):
             [KeyboardButton(text="📨 Foydalanuvchilarga xabar")],
             [KeyboardButton(text="🏷 Aksiya / Narxlar")],
             [KeyboardButton(text="👥 Adminlar"), KeyboardButton(text="🛠 Texnik")],
+            [KeyboardButton(text="🎨 Premium emoji")],
         ]
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True))
 
 
 def movie_edit_keyboard():
@@ -410,7 +736,7 @@ def movie_edit_keyboard():
     )
     b.row(InlineKeyboardButton(text="⭐ Kino turi", callback_data="movie_edit:type"))
     b.row(InlineKeyboardButton(text="⬅️ Kino boshqaruvi", callback_data="movie_edit:back"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 def movie_delete_confirm_keyboard(movie_id):
@@ -419,36 +745,36 @@ def movie_delete_confirm_keyboard(movie_id):
         InlineKeyboardButton(text="✅ Ha, o'chirish", callback_data=f"movie_delete:yes:{movie_id}"),
         InlineKeyboardButton(text="❌ Yo'q", callback_data="movie_delete:no"),
     )
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 def card_menu():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="➕ Karta qo'shish"), KeyboardButton(text="🔄 Kartani almashtirish")],
         [KeyboardButton(text="👀 Hozirgi kartani ko'rish"), KeyboardButton(text="🗑 Kartani o'chirish")],
         [KeyboardButton(text="⬅️ Admin panel")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def admin_manage_menu():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="➕ Admin qo'shish"), KeyboardButton(text="🗑 Admin o'chirish")],
         [KeyboardButton(text="📋 Adminlar"), KeyboardButton(text="⬅️ Admin panel")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def channel_menu():
-    return ReplyKeyboardMarkup(keyboard=[
+    return apply_custom_button_emojis(ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="➕ Kanal qo'shish"), KeyboardButton(text="🗑 Kanal o'chirish")],
         [KeyboardButton(text="📋 Kanallar"), KeyboardButton(text="⬅️ Admin panel")],
-    ], resize_keyboard=True)
+    ], resize_keyboard=True))
 
 
 def subscription_keyboard():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="📢 Kanalga o'tish", url="https://t.me/uz_kinocinema"))
     b.row(InlineKeyboardButton(text="✅ Obuna bo'ldim", callback_data="subscription_check"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 def get_prime_prices():
@@ -459,26 +785,26 @@ def prime_keyboard():
     b = InlineKeyboardBuilder()
     for r in get_prime_prices():
         b.row(InlineKeyboardButton(text=f"{r['plan_name']} — {r['price']:,} so'm", callback_data=f"prime:{r['plan_key']}"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 def pricing_keyboard():
     b = InlineKeyboardBuilder()
     for r in get_prime_prices():
         b.row(InlineKeyboardButton(text=f"{r['plan_name']} — {r['price']:,} so'm", callback_data=f"price:{r['plan_key']}"))
     b.row(InlineKeyboardButton(text="↩️ Standart narxlarga qaytarish", callback_data="price:reset"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 def movie_type_keyboard():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="🆓 Oddiy kino", callback_data="movie_type:0"), InlineKeyboardButton(text="⭐ Faqat Prime", callback_data="movie_type:1"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 def payment_keyboard(payment_id):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="✅", callback_data=f"pay:approve:{payment_id}"), InlineKeyboardButton(text="❌", callback_data=f"pay:reject:{payment_id}"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 
 class SearchState(StatesGroup):
@@ -527,6 +853,9 @@ class PriceState(StatesGroup):
 
 class UserSearchState(StatesGroup):
     query = State()
+
+class PremiumEmojiState(StatesGroup):
+    waiting = State()
 
 
 async def subscribed(bot, user_id):
@@ -609,7 +938,7 @@ class ActiveStateLockMiddleware(BaseMiddleware):
         "➕ Karta qo'shish", "🔄 Kartani almashtirish",
         "👀 Hozirgi kartani ko'rish", "🗑 Kartani o'chirish",
         "➕ Kanal qo'shish", "🗑 Kanal o'chirish", "📋 Kanallar", "🔎 Kino qidirish",
-        "⬅️ Admin panel",
+        "⬅️ Admin panel", "🎨 Premium emoji",
     }
 
     async def __call__(self, handler, event, data):
@@ -749,7 +1078,7 @@ async def search_code(message: Message, state: FSMContext):
     for movie in rows:
         label = f"{'⭐' if movie['prime_only'] else '🎬'} {movie['title'][:45]} — {movie['code']}"
         b.row(InlineKeyboardButton(text=label, callback_data=f"movie_result:{movie['id']}"))
-    await message.answer(f"🔎 '{escape(query)}' bo'yicha topilgan kinolar:", reply_markup=b.as_markup())
+    await message.answer(f"🔎 '{escape(query)}' bo'yicha topilgan kinolar:", reply_markup=apply_custom_button_emojis(b.as_markup()))
 
 @router.callback_query(F.data.startswith("movie_result:"))
 async def movie_result(callback: CallbackQuery):
@@ -1199,7 +1528,7 @@ async def movie_edit_callback(callback: CallbackQuery, state: FSMContext):
         b = InlineKeyboardBuilder()
         b.row(InlineKeyboardButton(text="🗑 Linkni olib tashlash", callback_data="movie_edit:link_remove"))
         b.row(InlineKeyboardButton(text="⬅️ Orqaga", callback_data="movie_edit:return_menu"))
-        await callback.message.answer(prompt, reply_markup=b.as_markup())
+        await callback.message.answer(prompt, reply_markup=apply_custom_button_emojis(b.as_markup()))
     elif action == "type":
         b = InlineKeyboardBuilder()
         b.row(
@@ -1207,7 +1536,7 @@ async def movie_edit_callback(callback: CallbackQuery, state: FSMContext):
             InlineKeyboardButton(text="⭐ Faqat Prime", callback_data="movie_edit:type:1"),
         )
         b.row(InlineKeyboardButton(text="⬅️ Orqaga", callback_data="movie_edit:return_menu"))
-        await callback.message.answer(prompt, reply_markup=b.as_markup())
+        await callback.message.answer(prompt, reply_markup=apply_custom_button_emojis(b.as_markup()))
     else:
         await callback.message.answer(prompt, reply_markup=back_cancel())
 
@@ -1374,6 +1703,9 @@ async def back_any(message: Message, state: FSMContext):
         await state.clear(); await message.answer("📨 Xabar yuborish bekor qilindi.", reply_markup=admin_menu(message.from_user))
     elif current == PriceState.price.state:
         await state.clear(); await message.answer("🏷 Narx o'zgartirish bekor qilindi.", reply_markup=admin_menu(message.from_user))
+    elif current == PremiumEmojiState.waiting.state:
+        await state.clear()
+        await message.answer("🎨 Premium emoji sozlamalari", reply_markup=premium_emoji_home_keyboard())
     else:
         await state.clear(); await send_main(message)
 
@@ -1427,11 +1759,11 @@ def user_movie_page_keyboard(page, total_pages):
     row = []
     if page > 0:
         row.append(InlineKeyboardButton(text="⬅️", callback_data=f"umovies:{page-1}"))
-    row.append(InlineKeyboardButton(text=f"{page+1}/{total_pages}", callback_data="umovies:noop"))
+    row.append(InlineKeyboardButton(text=f"{format_premium_code(page+1)}/{format_premium_code(total_pages)}", callback_data="umovies:noop"))
     if page + 1 < total_pages:
         row.append(InlineKeyboardButton(text="➡️", callback_data=f"umovies:{page+1}"))
     b.row(*row)
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 async def render_user_movies(target, page=0):
     per_page = 10
@@ -1442,8 +1774,8 @@ async def render_user_movies(target, page=0):
     total_pages = (total + per_page - 1) // per_page
     page = max(0, min(page, total_pages - 1))
     rows = DB.execute("SELECT * FROM movies ORDER BY id DESC LIMIT ? OFFSET ?", (per_page, page * per_page)).fetchall()
-    blocks = [f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 Kod: {escape(r['code'])} | 👁 {r['views']}" for r in rows]
-    text = f"📚 Kinolar ro'yxati — {page+1}/{total_pages}\n\n" + "\n\n".join(blocks)
+    blocks = [f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 Kod: {format_premium_code(r['code'])} | 👁 {r['views']}" for r in rows]
+    text = f"📚 Kinolar ro'yxati — {format_premium_code(page+1)}/{format_premium_code(total_pages)}\n\n" + "\n\n".join(blocks)
     await target.answer(text, reply_markup=user_movie_page_keyboard(page, total_pages))
 
 @router.message(StateFilter(None), F.text == "📚 Kinolar ro'yxati")
@@ -1462,7 +1794,7 @@ async def user_movies_page(callback: CallbackQuery):
     page = max(0, min(page, total_pages - 1))
     per_page = 10
     rows = DB.execute("SELECT * FROM movies ORDER BY id DESC LIMIT ? OFFSET ?", (per_page, page * per_page)).fetchall()
-    text = f"📚 Kinolar ro'yxati — {page+1}/{total_pages}\n\n" + "\n\n".join(f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 Kod: {escape(r['code'])} | 👁 {r['views']}" for r in rows)
+    text = f"📚 Kinolar ro'yxati — {format_premium_code(page+1)}/{format_premium_code(total_pages)}\n\n" + "\n\n".join(f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 Kod: {format_premium_code(r['code'])} | 👁 {r['views']}" for r in rows)
     await callback.message.edit_text(text, reply_markup=user_movie_page_keyboard(page, total_pages))
     await callback.answer()
 
@@ -1470,7 +1802,7 @@ async def user_movies_page(callback: CallbackQuery):
 @router.message(StateFilter(None), F.text == "📸 Instagramga qaytish")
 async def instagram(message: Message):
     b = InlineKeyboardBuilder(); b.row(InlineKeyboardButton(text="📸 Instagramga o'tish", url=INSTAGRAM_URL))
-    await message.answer("📸 Instagram sahifamiz:", reply_markup=b.as_markup())
+    await message.answer("📸 Instagram sahifamiz:", reply_markup=apply_custom_button_emojis(b.as_markup()))
 
 
 @router.message(StateFilter(None), F.text == "🎬 Kino buyurtma qilish")
@@ -1491,12 +1823,12 @@ def broadcast_target_keyboard():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="👥 Barcha userlar", callback_data="broadcast_target:all"))
     b.row(InlineKeyboardButton(text="⭐ Faqat Prime", callback_data="broadcast_target:prime"), InlineKeyboardButton(text="🆓 Oddiy userlar", callback_data="broadcast_target:regular"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 def broadcast_confirm_keyboard():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="✅ Yuborish", callback_data="broadcast:send"), InlineKeyboardButton(text="❌ Bekor qilish", callback_data="broadcast:cancel"))
-    return b.as_markup()
+    return apply_custom_button_emojis(b.as_markup())
 
 def price_reset_defaults():
     return [("7", "7 kun", 7000, 7), ("1oy", "1 oy", 20000, 30), ("3oy", "3 oy", 50000, 90), ("lifetime", "Umrbod", 150000, 0)]
@@ -1636,13 +1968,274 @@ async def payments_menu(message: Message):
     text = "💰 KUTILAYOTGAN TO'LOVLAR\n\n" + "\n\n".join(f"🧾 #{r['id']}\n👤 {r['user_id']}\n📦 {escape(r['plan'])}\n💰 {r['price']:,} so'm" for r in rows)
     await message.answer(text + "\n\nTasdiqlash/rad etish tugmalari to'lov yuborilgan xabarning o'zida mavjud.", reply_markup=admin_menu(message.from_user))
 
+
+# =========================
+# PREMIUM EMOJI MANAGER (SUPERADMIN ONLY)
+# =========================
+@router.message(StateFilter(None), F.text == "🎨 Premium emoji")
+async def premium_emoji_start(message: Message, state: FSMContext):
+    if not is_superadmin_user(message.from_user):
+        await message.answer("❌ Bu bo'lim faqat superadmin uchun.")
+        return
+    await state.clear()
+    await message.answer(
+        "🎨 <b>Premium emoji sozlamalari</b>\n\n"
+        "Raqamlar, harflar yoki botning istalgan menyu/tugmasiga alohida Premium emoji biriktiring.",
+        reply_markup=premium_emoji_home_keyboard()
+    )
+
+
+@router.callback_query(F.data == "pem:digits")
+async def premium_emoji_digits(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        "🔢 <b>Raqamlar uchun emoji</b>\n\nKerakli raqamni tanlang. Bot shu raqamni yuboradi, siz esa uning Premium emoji stikeri yoki custom emoji xabarini yuborasiz.",
+        reply_markup=premium_character_keyboard("digit")
+    )
+
+
+@router.callback_query(F.data == "pem:letters")
+async def premium_emoji_letters(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        "🔤 <b>Harflar uchun emoji</b>\n\nKerakli harfni tanlang. Bot shu harfni yuboradi, siz esa unga mos Premium emoji yuborasiz.",
+        reply_markup=premium_character_keyboard("letter")
+    )
+
+
+@router.callback_query(F.data == "pem:groups")
+async def premium_emoji_groups(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        "🎛 <b>Qaysi bo'lim tugmasini o'zgartirasiz?</b>\n\nBo'limni tanlang, keyin kerakli tugmani bosing.",
+        reply_markup=premium_button_groups_keyboard()
+    )
+
+
+@router.callback_query(F.data.startswith("pem:group:"))
+async def premium_emoji_group(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    group_key = callback.data.rsplit(":", 1)[1]
+    group = BUTTON_EMOJI_GROUPS.get(group_key)
+    if not group:
+        await callback.answer("❌ Bo'lim topilmadi.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        f"🎛 <b>{escape(group[0])}</b>\n\nEmoji biriktirmoqchi bo'lgan tugmani tanlang.",
+        reply_markup=premium_button_picker_keyboard(group_key)
+    )
+
+
+async def begin_premium_emoji_setup(target, state, setting_key, title, kind, symbol=None):
+    await state.set_state(PremiumEmojiState.waiting)
+    await state.update_data(
+        premium_emoji_key=setting_key,
+        premium_emoji_title=title,
+        premium_emoji_kind=kind,
+        premium_emoji_symbol=symbol,
+    )
+    current_id = get_custom_emoji_id(setting_key)
+    current_text = (
+        f"\n\nHozirgi emoji ID: <code>{escape(current_id)}</code>"
+        if current_id else ""
+    )
+    if kind in {"digit", "letter"}:
+        sample = premium_character_html(kind, symbol)
+        prompt = (
+            f"{sample}\n\n"
+            f"<b>{escape(title)}</b> uchun Premium emoji yuboring."
+            f"{current_text}\n\n"
+            "Bitta Premium emoji stikeri yoki custom emoji sifatida formatlangan xabar yuboring."
+        )
+    else:
+        prompt = (
+            f"🎨 <b>{escape(title)}</b> tugmasi uchun Premium emoji yuboring."
+            f"{current_text}\n\n"
+            "Bitta Premium emoji stikeri yoki custom emoji xabarini yuboring."
+        )
+    await target.answer(prompt, reply_markup=premium_emoji_prompt_keyboard())
+
+
+@router.callback_query(F.data.startswith("pem:pick:"))
+async def premium_emoji_pick_button(callback: CallbackQuery, state: FSMContext):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    button_key = callback.data.split(":", 2)[2]
+    if button_key not in BUTTON_EMOJI_KEY_LABELS:
+        await callback.answer("❌ Tugma topilmadi.", show_alert=True)
+        return
+    title = BUTTON_EMOJI_KEY_LABELS[button_key]
+    await callback.answer()
+    await begin_premium_emoji_setup(
+        callback.message, state, f"btn_{button_key}", title, "button"
+    )
+
+
+@router.callback_query(F.data.startswith("pem:digit:"))
+async def premium_emoji_pick_digit(callback: CallbackQuery, state: FSMContext):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    digit = callback.data.rsplit(":", 1)[1]
+    if digit not in "0123456789" or len(digit) != 1:
+        await callback.answer("❌ Raqam noto'g'ri.", show_alert=True)
+        return
+    await callback.answer()
+    await begin_premium_emoji_setup(
+        callback.message, state, f"digit_{digit}", f"{digit} raqami", "digit", digit
+    )
+
+
+@router.callback_query(F.data.startswith("pem:letter:"))
+async def premium_emoji_pick_letter(callback: CallbackQuery, state: FSMContext):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    letter = callback.data.rsplit(":", 1)[1].upper()
+    if letter not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" or len(letter) != 1:
+        await callback.answer("❌ Harf noto'g'ri.", show_alert=True)
+        return
+    await callback.answer()
+    await begin_premium_emoji_setup(
+        callback.message, state, f"letter_{letter}", f"{letter} harfi", "letter", letter
+    )
+
+
+@router.callback_query(F.data.startswith("pem:clear:"))
+async def premium_emoji_clear(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    setting_key = callback.data.split(":", 2)[2]
+    if not (
+        setting_key.startswith("btn_")
+        or setting_key.startswith("digit_")
+        or setting_key.startswith("letter_")
+    ):
+        await callback.answer("❌ Sozlama kaliti noto'g'ri.", show_alert=True)
+        return
+    remove_custom_emoji(setting_key)
+    await callback.answer("✅ Emoji olib tashlandi.", show_alert=True)
+    await callback.message.answer(
+        f"✅ <b>{escape(custom_emoji_setting_title(setting_key))}</b> uchun emoji olib tashlandi.",
+        reply_markup=premium_emoji_home_keyboard()
+    )
+
+
+@router.callback_query(F.data == "pem:list")
+async def premium_emoji_list(callback: CallbackQuery):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    rows = DB.execute(
+        "SELECT setting_key, custom_emoji_id FROM custom_emoji_settings ORDER BY setting_key"
+    ).fetchall()
+    await callback.answer()
+    if not rows:
+        text = "📋 Hozircha Premium emoji biriktirilmagan."
+    else:
+        lines = [f"• {escape(custom_emoji_setting_title(row['setting_key']))}" for row in rows]
+        text = "📋 <b>O'rnatilgan Premium emoji</b>\n\n" + "\n".join(lines)
+    await callback.message.answer(text, reply_markup=premium_emoji_home_keyboard())
+
+
+@router.callback_query(F.data == "pem:home")
+async def premium_emoji_home(callback: CallbackQuery, state: FSMContext):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    await callback.message.answer(
+        "🎨 <b>Premium emoji sozlamalari</b>",
+        reply_markup=premium_emoji_home_keyboard()
+    )
+
+
+@router.callback_query(F.data == "pem:admin")
+async def premium_emoji_back_admin(callback: CallbackQuery, state: FSMContext):
+    if not is_superadmin_user(callback.from_user):
+        await callback.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    await callback.message.answer("👨‍💻 Admin panel", reply_markup=admin_menu(callback.from_user))
+
+
+@router.message(PremiumEmojiState.waiting, F.text == "🧹 Emoji o'chirish")
+async def premium_emoji_remove_current(message: Message, state: FSMContext):
+    data = await state.get_data()
+    setting_key = data.get("premium_emoji_key")
+    if not setting_key:
+        await state.clear()
+        await message.answer("❌ Emoji sozlamasi topilmadi.", reply_markup=premium_emoji_home_keyboard())
+        return
+    remove_custom_emoji(setting_key)
+    await state.clear()
+    await message.answer(
+        f"✅ <b>{escape(custom_emoji_setting_title(setting_key))}</b> uchun emoji olib tashlandi.",
+        reply_markup=premium_emoji_home_keyboard()
+    )
+
+
+@router.message(PremiumEmojiState.waiting)
+async def premium_emoji_save(message: Message, state: FSMContext):
+    if not is_superadmin_user(message.from_user):
+        await state.clear()
+        return
+    custom_id = extract_custom_emoji_id(message)
+    if not custom_id:
+        await message.answer(
+            "❌ Premium custom emoji aniqlanmadi. Oddiy emoji emas, Premium custom emoji stikeri/xabarini yuboring.",
+            reply_markup=premium_emoji_prompt_keyboard()
+        )
+        return
+
+    data = await state.get_data()
+    setting_key = data.get("premium_emoji_key")
+    title = data.get("premium_emoji_title") or setting_key or "Emoji"
+    kind = data.get("premium_emoji_kind")
+    symbol = data.get("premium_emoji_symbol")
+    if not setting_key:
+        await state.clear()
+        await message.answer("❌ Saqlash sozlamasi topilmadi.", reply_markup=premium_emoji_home_keyboard())
+        return
+
+    save_custom_emoji(setting_key, custom_id)
+    await state.clear()
+
+    if kind in {"digit", "letter"} and symbol:
+        preview = premium_character_html(kind, symbol)
+        result_text = (
+            f"✅ <b>{escape(title)}</b> uchun Premium emoji saqlandi.\n\n"
+            f"Ko'rinishi: {preview}"
+        )
+    else:
+        result_text = f"✅ <b>{escape(title)}</b> tugmasi uchun Premium emoji saqlandi."
+
+    await message.answer(result_text, reply_markup=premium_emoji_home_keyboard())
+
+
 @router.message(StateFilter(None), F.text == "🛠 Texnik")
 async def technical_menu(message: Message):
     if not is_superadmin_user(message.from_user):
         await message.answer("❌ Bu bo'lim faqat superadmin uchun."); return
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="📤 CSV eksport", callback_data="tech:export"))
-    await message.answer("🛠 Texnik bo'lim\n\n📤 Foydalanuvchilar, kinolar va to'lovlar ma'lumotini CSV ko'rinishida eksport qilishingiz mumkin.", reply_markup=b.as_markup())
+    await message.answer("🛠 Texnik bo'lim\n\n📤 Foydalanuvchilar, kinolar va to'lovlar ma'lumotini CSV ko'rinishida eksport qilishingiz mumkin.", reply_markup=apply_custom_button_emojis(b.as_markup()))
 
 @router.callback_query(F.data == "tech:export")
 async def technical_export(callback: CallbackQuery, bot: Bot):
@@ -1700,7 +2293,7 @@ async def admin_movies(message: Message):
         await message.answer("📚 Hozircha kinolar mavjud emas.", reply_markup=movie_management_menu())
         return
     blocks = [
-        f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 {escape(r['code'])} | 👁 {r['views']} | 🔗 {'Bor' if r['link_url'] else 'Yo‘q'}"
+        f"{'⭐' if r['prime_only'] else '🎬'} {escape(r['title'])}\n🔢 {format_premium_code(r['code'])} | 👁 {r['views']} | 🔗 {'Bor' if r['link_url'] else 'Yo‘q'}"
         for r in rows
     ]
     chunks, current = [], ""
