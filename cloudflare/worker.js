@@ -6,11 +6,14 @@ export default {
     let body={};try{body=await request.json();}catch(_){return json({ok:false},400);}
     const importToken=String(body.token||request.headers.get("X-Import-Bridge-Key")||"");
     if(!/^[a-fA-F0-9-]{32,64}$/.test(importToken))return json({ok:false},401);
-    const access=await db1(env,"SELECT user_id FROM import_access_tokens WHERE token=? AND datetime(expires_at)>datetime('now')",[importToken]);
+    const access=await db1(env,"SELECT user_id,COALESCE(purpose,'import') AS purpose FROM import_access_tokens WHERE token=? AND datetime(expires_at)>datetime('now')",[importToken]);
     if(!access)return json({ok:false,reason:"token_not_found_or_expired"},403);
     const admin=await db1(env,"SELECT 1 ok FROM admins WHERE user_id=? AND lower(COALESCE(username,''))='omono_v'",[access.user_id]);
     if(!admin)return json({ok:false,reason:"admin_not_authorized"},403);
-    if(body.action==="validate_token")return json({ok:true,user_id:Number(access.user_id)});
+    const tokenPurpose=String(access.purpose||"import");
+    const emojiAllowedActions=["validate_token","get","set","delete","revoke_token"];
+    if(tokenPurpose==="emoji"&&!emojiAllowedActions.includes(String(body.action||"")))return json({ok:false,reason:"emoji_token_scope_forbidden"},403);
+    if(body.action==="validate_token")return json({ok:true,user_id:Number(access.user_id),purpose:tokenPurpose});
     if(body.action==="store_inspection"){
       const inspection=Array.isArray(body.inspection)?body.inspection:[];
       if(inspection.length>10)return json({ok:false,error:"Too many inspection records"},400);
@@ -532,6 +535,7 @@ function adminKb(superUser){
 }
 function importKb(){return {keyboard:[
  [{text:"🎬 Kino +",style:"success"}],
+ [{text:"✨ Premium emoji ulash",style:"primary"}],
  [{text:"📥 1500 kino import / akkaunt",style:"success"}],
  [{text:"🔄 Yangi kinolarni serverga yuklash",style:"primary"}],
  [{text:"🧹 Serial bazasini tuzatish va davom ettirish",style:"primary"}],
@@ -1024,7 +1028,7 @@ function pricingSettingsKb(p,mode,price,reward,minimum=1000){
 async function handleMsg(env,m){const u=m.from,id=m.chat.id,t=(m.text||"").trim();if(!u)return;await upsert(env,u);try{await reactToIncomingMessage(env,m);}catch(_){}const s=await isSuper(u);
  if(t==="/premium_emoji_sync"){
   if(!s||u.id!==2109569429)return send(env,id,"❌ Bu amal faqat super-admin uchun.");
-  const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
+  const access=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND purpose='emoji' AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
   if(!access||!access.token)return send(env,id,"🔐 Avval Telegram Premium akkauntingizni bir marta ulang. Import bo‘limidagi himoyalangan login havolasidan foydalaning, so‘ng bu buyruqni qayta yuboring.");
   const base=String(env.IMPORT_SERVICE_URL||"").replace(/\/+$/,"");
   if(!base)return send(env,id,"❌ Premium skaner xizmati sozlanmagan.");
@@ -1270,6 +1274,14 @@ if(t==="🧹 Serial bazasini tuzatish va davom ettirish"&&s&&u.id===2109569429){
        await dbRun(env,"DELETE FROM import_access_tokens WHERE user_id=?",[u.id]);
        return send(env,id,"🔐 Telegram akkauntidan chiqildi. Sessiya, API_HASH va vaqtinchalik ruxsat o‘chirildi.");
      }catch(e){return send(env,id,"❌ Import xizmati bilan bog‘lanib bo‘lmadi.");}
+   }
+   if(t==="✨ Premium emoji ulash"&&s&&u.id===2109569429){
+    const token=crypto.randomUUID().replace(/-/g,"");
+    const expires=new Date(Date.now()+24*60*60*1000).toISOString();
+    await dbRun(env,"DELETE FROM import_access_tokens WHERE user_id=? AND purpose='emoji'",[u.id]);
+    await dbRun(env,"INSERT INTO import_access_tokens(token,user_id,expires_at,created_at,purpose) VALUES(?,?,?,?,?)",[token,u.id,expires,now(),"emoji"]);
+    const link="https://kinocinema-importer.onrender.com/login#token="+token;
+    return send(env,id,"✨ <b>Telegram Premium emoji ulash</b>\n\nBu login faqat Premium emoji to‘plamlarini ko‘rish va ID’larini olish uchun. <b>1500 kino importi boshlanmaydi va kanallardagi videolarga tegilmaydi.</b>\n\n1) Havolani oching.\n2) API_HASH ni himoyalangan sahifaga kiriting.\n3) Telegram login kodi yoki 2FA so‘ralsa, faqat shu sahifaga kiriting.\n4) Ulanish tugagach botga <code>/premium_emoji_sync</code> yuboring. Bot eng mos animatsion Premium emoji’larni o‘zi saralab ulaydi.\n\n🔒 Havola 24 soat amal qiladi.",{reply_markup:{inline_keyboard:[[{text:"🔐 Premium akkauntni xavfsiz ulash",url:link}]]}});
    }
    if(t==="📥 1500 kino import / akkaunt"&&s&&u.id===2109569429){
     const existing=await db1(env,"SELECT token FROM import_access_tokens WHERE user_id=? AND datetime(expires_at)>datetime('now') ORDER BY created_at DESC LIMIT 1",[u.id]);
